@@ -20,7 +20,10 @@ class DB {
         return self::$usingFallback;
     }
 
-    private static function canTryMongo(string $uri): bool {
+        private static function canTryMongo(string $uri): bool {
+        if (env('MONGO_ALLOW_FALLBACK', 'true') === 'false') {
+            return true;
+        }
         $flagFile = baithakStorageDir() . '/mongo_offline.json';
         $uriHash = md5($uri);
         if (file_exists($flagFile)) {
