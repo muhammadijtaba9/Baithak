@@ -60,7 +60,11 @@ class DB {
         if (class_exists(Client::class) && self::canTryMongo($uri)) {
             try {
                 $dbName = (string)env('MONGO_DB', 'baithak_db');
-                $client = new Client($uri, ['serverSelectionTimeoutMS' => 800, 'connectTimeoutMS' => 800]);
+                $client = new Client($uri, [
+    'serverSelectionTimeoutMS' => 6000,
+    'connectTimeoutMS' => 6000,
+    'serverSelectionTryOnce' => false,
+]);
                 $db = $client->selectDatabase($dbName);
                 self::seedIfEmpty($db);
                 self::$instance = $db;
