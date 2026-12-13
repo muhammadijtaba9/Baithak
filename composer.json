@@ -1,0 +1,9 @@
+{
+  "name": "baithak/social-platform",
+  "description": "Baithak \u2014 Community-first Social Platform with PHP 8, MongoDB, and Spotify API",
+  "type": "project",
+  "require": {
+    "php": ">=8.1",
+    "mongodb/mongodb": "^1.17"
+  }
+}

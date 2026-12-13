@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200" role="img" aria-label="Baithak Logo (Dark)">
+  <rect width="200" height="200" rx="44" fill="#111A1B"/>
+  <circle cx="100" cy="100" r="38" fill="#111A1B" stroke="#2EC4C6" stroke-width="3.5"/>
+  <text x="100" y="109" text-anchor="middle" font-family="'Noto Naskh Arabic', 'Amiri', 'Traditional Arabic', 'Segoe UI', serif" font-size="31" font-weight="700" fill="#FAF6EE" direction="rtl">بیٹھک</text>
+
+  <!-- Top (0 deg) - Bright Teal -->
+  <g transform="rotate(0 100 100)" fill="#2EC4C6" stroke="#2EC4C6">
+    <circle cx="100" cy="44" r="9.5" stroke="none"/>
+    <path d="M 83.6 22.7 A 79 79 0 0 1 116.4 22.7" fill="none" stroke-width="17" stroke-linecap="round"/>
+  </g>
+  <!-- Top-Right (45 deg) - Saffron -->
+  <g transform="rotate(45 100 100)" fill="#F2A93B" stroke="#F2A93B">
+    <circle cx="100" cy="44" r="9.5" stroke="none"/>
+    <path d="M 83.6 22.7 A 79 79 0 0 1 116.4 22.7" fill="none" stroke-width="17" stroke-linecap="round"/>
+  </g>
+  <!-- Right (90 deg) - Bright Teal -->
+  <g transform="rotate(90 100 100)" fill="#2EC4C6" stroke="#2EC4C6">
+    <circle cx="100" cy="44" r="9.5" stroke="none"/>
+    <path d="M 83.6 22.7 A 79 79 0 0 1 116.4 22.7" fill="none" stroke-width="17" stroke-linecap="round"/>
+  </g>
+  <!-- Bottom-Right (135 deg) - Saffron -->
+  <g transform="rotate(135 100 100)" fill="#F2A93B" stroke="#F2A93B">
+    <circle cx="100" cy="44" r="9.5" stroke="none"/>
+    <path d="M 83.6 22.7 A 79 79 0 0 1 116.4 22.7" fill="none" stroke-width="17" stroke-linecap="round"/>
+  </g>
+  <!-- Bottom (180 deg) - Bright Teal -->
+  <g transform="rotate(180 100 100)" fill="#2EC4C6" stroke="#2EC4C6">
+    <circle cx="100" cy="44" r="9.5" stroke="none"/>
+    <path d="M 83.6 22.7 A 79 79 0 0 1 116.4 22.7" fill="none" stroke-width="17" stroke-linecap="round"/>
+  </g>
+  <!-- Bottom-Left (225 deg) - Saffron -->
+  <g transform="rotate(225 100 100)" fill="#F2A93B" stroke="#F2A93B">
+    <circle cx="100" cy="44" r="9.5" stroke="none"/>
+    <path d="M 83.6 22.7 A 79 79 0 0 1 116.4 22.7" fill="none" stroke-width="17" stroke-linecap="round"/>
+  </g>
+  <!-- Left (270 deg) - Bright Teal -->
+  <g transform="rotate(270 100 100)" fill="#2EC4C6" stroke="#2EC4C6">
+    <circle cx="100" cy="44" r="9.5" stroke="none"/>
+    <path d="M 83.6 22.7 A 79 79 0 0 1 116.4 22.7" fill="none" stroke-width="17" stroke-linecap="round"/>
+  </g>
+  <!-- Top-Left (315 deg) - Saffron -->
+  <g transform="rotate(315 100 100)" fill="#F2A93B" stroke="#F2A93B">
+    <circle cx="100" cy="44" r="9.5" stroke="none"/>
+    <path d="M 83.6 22.7 A 79 79 0 0 1 116.4 22.7" fill="none" stroke-width="17" stroke-linecap="round"/>
+  </g>
+</svg>

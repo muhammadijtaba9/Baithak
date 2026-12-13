@@ -1,0 +1,632 @@
+<?php
+declare(strict_types=1);
+require_once __DIR__ . '/bootstrap.php';
+
+$db = DB::get();
+$action = (string)($_GET['action'] ?? 'bootstrap');
+$body = getJsonBody();
+
+if ($action === 'bootstrap') {
+    if (!isAuthenticated()) {
+        jsonOut([
+            'ok' => true,
+            'loggedOut' => true,
+            'csrfToken' => csrfToken(),
+            'user' => null,
+            'users' => [],
+            'stories' => [],
+            'rooms' => [],
+            'circles' => [],
+            'notifications' => [],
+            'posts' => []
+        ]);
+    }
+    $user = resolveCurrentUser($db);
+    $uid = $user['id'];
+
+    $stories = array_map(function ($d) {
+        $s = normalizeDoc($d);
+        $s['seenBy'] = array_values((array)($s['seenBy'] ?? []));
+        return $s;
+    }, iterator_to_array($db->stories->find([], ['sort' => ['createdAt' => -1]])));
+
+    $rooms = array_map(function ($d) {
+        $a = normalizeDoc($d);
+        $a['participants'] = array_values((array)($a['participants'] ?? []));
+        $a['moderators'] = array_values((array)($a['moderators'] ?? []));
+        $a['musicPermission'] = (string)($a['musicPermission'] ?? 'everyone');
+        $a['messages'] = array_values((array)($a['messages'] ?? []));
+        $a['nowPlaying'] = normalizeTrack($a['nowPlaying'] ?? null);
+        if (!empty($a['playback']) && is_array($a['playback'])) {
+            $a['playback']['track'] = normalizeTrack($a['playback']['track'] ?? null);
+        } else {
+            $a['playback'] = null;
+        }
+        return $a;
+    }, iterator_to_array($db->rooms->find([], ['sort' => ['createdAt' => -1]])));
+
+    $circles = array_map(function ($d) {
+        $a = normalizeDoc($d);
+        $a['members'] = array_values((array)($a['members'] ?? []));
+        return $a;
+    }, iterator_to_array($db->circles->find()));
+
+    // Public-safe projection for other users (never exposes private email or role)
+    $users = array_map(fn($u) => sanitizePublicUser($u), iterator_to_array($db->users->find()));
+
+    $notifications = array_map(
+        fn($n) => normalizeDoc($n),
+        iterator_to_array($db->notifications->find(['userId' => $uid], ['sort' => ['_id' => -1]]))
+    );
+
+    $spotifySess = $_SESSION['spotify_oauth'] ?? null;
+    $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+        || strtolower((string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https';
+    $host = (string)($_SERVER['HTTP_HOST'] ?? '127.0.0.1:8000');
+    $spotifyStatus = [
+        'connected' => is_array($spotifySess) && !empty($spotifySess['access_token']),
+        'isPremium' => is_array($spotifySess) && strtolower((string)($spotifySess['product'] ?? '')) === 'premium',
+        'product' => is_array($spotifySess) ? strtolower((string)($spotifySess['product'] ?? '')) : '',
+        'displayName' => is_array($spotifySess) ? (string)($spotifySess['display_name'] ?? '') : '',
+        'redirectUri' => ($isHttps ? 'https' : 'http') . '://' . $host . '/api/spotify/callback.php'
+    ];
+
+    $payload = [
+        'ok' => true,
+        'csrfToken' => csrfToken(),
+        'user' => sanitizeUser($user),
+        'spotify' => $spotifyStatus,
+        'users' => $users,
+        'stories' => $stories,
+        'rooms' => $rooms,
+        'circles' => $circles,
+        'notifications' => $notifications
+    ];
+
+    if (!empty($_GET['withPosts'])) {
+        $posts = [];
+        foreach ($db->posts->find([], ['sort' => ['createdAt' => -1], 'limit' => 60]) as $doc) {
+            $posts[] = formatPostForViewer($doc, $uid);
+        }
+        $payload['posts'] = $posts;
+    }
+
+    jsonOut($payload);
+}
+
+$user = resolveCurrentUser($db);
+$uid = $user['id'];
+
+if ($action === 'search') {
+    $q = trim((string)($_GET['q'] ?? ''));
+    if ($q === '') {
+        jsonOut(['ok' => true, 'users' => [], 'posts' => [], 'circles' => []]);
+    }
+    $regex = new MongoDB\BSON\Regex(preg_quote($q, '/'), 'i');
+    $cleanQ = ltrim($q, '#@');
+    $cleanRegex = $cleanQ !== '' ? new MongoDB\BSON\Regex(preg_quote($cleanQ, '/'), 'i') : $regex;
+
+    $matchedUsers = [];
+    foreach ($db->users->find([
+        '$or' => [
+            ['name' => $regex],
+            ['handle' => $regex],
+            ['handle' => $cleanRegex],
+            ['bio' => $regex]
+        ]
+    ], ['limit' => 20]) as $uDoc) {
+        $matchedUsers[] = sanitizePublicUser($uDoc);
+    }
+
+    $matchedPosts = [];
+    foreach ($db->posts->find([
+        '$or' => [
+            ['text' => $regex],
+            ['circle' => $regex],
+            ['tags' => $cleanRegex],
+            ['authorName' => $regex],
+            ['authorHandle' => $regex]
+        ]
+    ], ['sort' => ['createdAt' => -1], 'limit' => 30]) as $pDoc) {
+        $matchedPosts[] = formatPostForViewer($pDoc, $uid);
+    }
+
+    $matchedCircles = [];
+    foreach ($db->circles->find([
+        '$or' => [
+            ['name' => $regex],
+            ['description' => $regex]
+        ]
+    ], ['limit' => 15]) as $cDoc) {
+        $c = normalizeDoc($cDoc);
+        $c['members'] = array_values((array)($c['members'] ?? []));
+        $matchedCircles[] = $c;
+    }
+
+    jsonOut([
+        'ok' => true,
+        'users' => $matchedUsers,
+        'posts' => $matchedPosts,
+        'circles' => $matchedCircles
+    ]);
+}
+
+if ($action === 'user_profile') {
+    $targetId = trim((string)($_GET['userId'] ?? ''));
+    if ($targetId === '') {
+        jsonOut(['ok' => false, 'error' => 'User ID is required'], 422);
+    }
+    $target = $db->users->findOne(['_id' => $targetId]);
+    if (!$target && str_starts_with($targetId, '@')) {
+        $target = $db->users->findOne(['handle' => strtolower($targetId)]);
+    }
+    if (!$target) {
+        jsonOut(['ok' => false, 'error' => 'User not found'], 404);
+    }
+    $publicUser = sanitizePublicUser($target);
+    $actualId = $publicUser['id'];
+    $followers = $publicUser['followers'] ?? [];
+
+    $posts = [];
+    $postFilter = ($actualId === $uid)
+        ? ['authorId' => $actualId]
+        : ['authorId' => $actualId, 'anonymous' => ['$ne' => true]];
+    foreach ($db->posts->find($postFilter, ['sort' => ['createdAt' => -1], 'limit' => 50]) as $doc) {
+        $posts[] = formatPostForViewer($doc, $uid);
+    }
+
+    jsonOut([
+        'ok' => true,
+        'profile' => $publicUser,
+        'isSelf' => ($actualId === $uid),
+        'isFollowing' => in_array($uid, $followers, true),
+        'posts' => $posts
+    ]);
+}
+
+if ($action === 'toggle_follow') {
+    requirePost();
+    requireCsrf();
+    $targetId = trim((string)($body['userId'] ?? ''));
+    if ($targetId === '' || $targetId === $uid) {
+        jsonOut(['ok' => false, 'error' => 'Invalid target user'], 422);
+    }
+    $target = $db->users->findOne(['_id' => $targetId]);
+    if (!$target) {
+        jsonOut(['ok' => false, 'error' => 'User not found'], 404);
+    }
+    $followers = array_values((array)($target['followers'] ?? []));
+    if (in_array($uid, $followers, true)) {
+        $db->users->updateOne(['_id' => $targetId], ['$pull' => ['followers' => $uid]]);
+        $db->users->updateOne(['_id' => $uid], ['$pull' => ['following' => $targetId]]);
+        $following = false;
+    } else {
+        $db->users->updateOne(['_id' => $targetId], ['$addToSet' => ['followers' => $uid]]);
+        $db->users->updateOne(['_id' => $uid], ['$addToSet' => ['following' => $targetId]]);
+        $following = true;
+    }
+    $updated = $db->users->findOne(['_id' => $targetId]);
+    $updatedFollowers = $updated ? array_values((array)($updated['followers'] ?? [])) : [];
+    jsonOut([
+        'ok' => true,
+        'following' => $following,
+        'followers' => $updatedFollowers
+    ]);
+}
+
+if ($action === 'create_story') {
+    requirePost();
+    requireCsrf();
+
+    $caption = trim((string)($body['caption'] ?? ''));
+    $image = trim((string)($body['image'] ?? ''));
+    if ($image !== '' && !preg_match('#^/uploads/img_[a-f0-9]+\.(jpg|jpeg|png|webp|gif)$#i', $image)) {
+        $image = '';
+    }
+    $bg = 'linear-gradient(135deg, #0E8A8C, #F2A93B)';
+    if ($caption === '' && $image === '') {
+        jsonOut(['ok' => false, 'error' => 'Add a caption or image for your story.'], 422);
+    }
+
+    $doc = [
+        '_id' => uid('s'),
+        'userId' => $uid,
+        'userName' => $user['name'] ?? 'Member',
+        'userColor' => $user['color'] ?? '#0E8A8C',
+        'caption' => mb_substr($caption, 0, 240),
+        'bg' => $bg,
+        'image' => $image,
+        'seenBy' => [],
+        'createdAt' => new MongoDB\BSON\UTCDateTime()
+    ];
+    $db->stories->insertOne($doc);
+    jsonOut(['ok' => true, 'story' => normalizeDoc($doc)], 201);
+}
+
+if ($action === 'create_room') {
+    requirePost();
+    requireCsrf();
+
+    $title = trim((string)($body['title'] ?? ''));
+    $topic = trim((string)($body['topic'] ?? ''));
+    if ($topic === '') {
+        $topic = 'Late Night Chill';
+    }
+    if ($title === '') {
+        jsonOut(['ok' => false, 'error' => 'Room title is required'], 422);
+    }
+
+    $colors = ['teal', 'saffron', 'blue'];
+    $track = normalizeTrack($body['track'] ?? null);
+    $perm = (string)($body['musicPermission'] ?? 'host_only');
+    if (!in_array($perm, ['host_only', 'moderators', 'everyone'], true)) {
+        $perm = 'host_only';
+    }
+    $nowMs = (int)round(microtime(true) * 1000);
+    $doc = [
+        '_id' => uid('r'),
+        'title' => mb_substr($title, 0, 120),
+        'topic' => mb_substr($topic, 0, 60),
+        'color' => $colors[array_rand($colors)],
+        'hostId' => $uid,
+        'hostName' => $user['name'] ?? 'Host',
+        'live' => true,
+        'musicPermission' => $perm,
+        'moderators' => [$uid],
+        'participants' => [$uid],
+        'nowPlaying' => $track,
+        'playback' => $track ? [
+            'isPlaying' => true,
+            'positionSec' => 0.0,
+            'updatedAtMs' => $nowMs,
+            'updatedBy' => $uid,
+            'track' => $track
+        ] : null,
+        'messages' => [
+            ['id' => uid('rm'), 'userId' => $uid, 'userName' => $user['name'] ?? 'Host', 'text' => 'Room is live! Pull up a chair.', 'time' => date('g:i A')]
+        ],
+        'createdAt' => new MongoDB\BSON\UTCDateTime()
+    ];
+    $db->rooms->insertOne($doc);
+    jsonOut(['ok' => true, 'room' => normalizeDoc($doc)], 201);
+}
+
+function canUserControlRoomMusic(array $room, string $uid): bool {
+    if ((string)($room['hostId'] ?? '') === $uid) return true;
+    $perm = (string)($room['musicPermission'] ?? 'everyone');
+    if ($perm === 'everyone') return true;
+    if ($perm === 'moderators') {
+        $mods = array_values((array)($room['moderators'] ?? []));
+        return in_array($uid, $mods, true);
+    }
+    return false;
+}
+
+if ($action === 'room_state') {
+    $roomId = trim((string)($_GET['roomId'] ?? ''));
+    if ($roomId === '') {
+        jsonOut(['ok' => false, 'error' => 'Room ID is required'], 422);
+    }
+    $roomDoc = $db->rooms->findOne(['_id' => $roomId]);
+    if (!$roomDoc) {
+        jsonOut(['ok' => false, 'error' => 'Room not found'], 404);
+    }
+    $db->rooms->updateOne(['_id' => $roomId], ['$addToSet' => ['participants' => $uid]]);
+    $roomDoc = $db->rooms->findOne(['_id' => $roomId]);
+    $room = normalizeDoc($roomDoc);
+    $room['participants'] = array_values((array)($room['participants'] ?? []));
+    $room['moderators'] = array_values((array)($room['moderators'] ?? []));
+    $room['musicPermission'] = (string)($room['musicPermission'] ?? 'everyone');
+    $room['messages'] = array_values((array)($room['messages'] ?? []));
+    $room['nowPlaying'] = normalizeTrack($room['nowPlaying'] ?? null);
+    if (!empty($room['playback']) && is_array($room['playback'])) {
+        $room['playback']['track'] = normalizeTrack($room['playback']['track'] ?? null);
+    } else {
+        $room['playback'] = null;
+    }
+    jsonOut([
+        'ok' => true,
+        'room' => $room,
+        'serverTimeMs' => (int)round(microtime(true) * 1000),
+        'isHost' => ((string)($room['hostId'] ?? '') === $uid),
+        'canControlMusic' => canUserControlRoomMusic($room, $uid)
+    ]);
+}
+
+if ($action === 'room_playback') {
+    requirePost();
+    requireCsrf();
+
+    $roomId = trim((string)($body['roomId'] ?? ''));
+    if ($roomId === '') {
+        jsonOut(['ok' => false, 'error' => 'Room ID is required'], 422);
+    }
+    $roomDoc = $db->rooms->findOne(['_id' => $roomId]);
+    if (!$roomDoc) {
+        jsonOut(['ok' => false, 'error' => 'Room not found'], 404);
+    }
+    $room = normalizeDoc($roomDoc);
+    if (!canUserControlRoomMusic($room, $uid)) {
+        jsonOut(['ok' => false, 'error' => 'Only the room admin or selected moderators can control music here.'], 403);
+    }
+
+    $track = normalizeTrack($body['track'] ?? ($room['nowPlaying'] ?? null));
+    if ($track === null) {
+        jsonOut(['ok' => false, 'error' => 'No track selected for playback.'], 422);
+    }
+    // Live rooms always play the full song rather than post clip ranges
+    $track['startSec'] = null;
+    $track['endSec'] = null;
+
+    $isPlaying = array_key_exists('isPlaying', $body) ? (bool)$body['isPlaying'] : true;
+    $positionSec = max(0.0, (float)($body['positionSec'] ?? 0.0));
+    $nowMs = (int)round(microtime(true) * 1000);
+
+    $playback = [
+        'isPlaying' => $isPlaying,
+        'positionSec' => $positionSec,
+        'updatedAtMs' => $nowMs,
+        'updatedBy' => $uid,
+        'track' => $track
+    ];
+
+    $update = [
+        '$set' => [
+            'nowPlaying' => $track,
+            'playback' => $playback
+        ],
+        '$addToSet' => ['participants' => $uid]
+    ];
+    if (!empty($body['announce'])) {
+        $update['$push'] = [
+            'messages' => [
+                'id' => uid('rm'),
+                'userId' => $uid,
+                'userName' => $user['name'] ?? 'Host',
+                'text' => 'Now playing: ' . $track['title'] . ($track['artist'] !== '' ? ' — ' . $track['artist'] : ''),
+                'time' => date('g:i A')
+            ]
+        ];
+    }
+
+    $db->rooms->updateOne(['_id' => $roomId], $update);
+    jsonOut(['ok' => true, 'playback' => $playback, 'nowPlaying' => $track, 'serverTimeMs' => $nowMs]);
+}
+
+if ($action === 'room_settings') {
+    requirePost();
+    requireCsrf();
+
+    $roomId = trim((string)($body['roomId'] ?? ''));
+    if ($roomId === '') {
+        jsonOut(['ok' => false, 'error' => 'Room ID is required'], 422);
+    }
+    $roomDoc = $db->rooms->findOne(['_id' => $roomId]);
+    if (!$roomDoc) {
+        jsonOut(['ok' => false, 'error' => 'Room not found'], 404);
+    }
+    $room = normalizeDoc($roomDoc);
+    if ((string)($room['hostId'] ?? '') !== $uid) {
+        jsonOut(['ok' => false, 'error' => 'Only the room admin can change room music permissions.'], 403);
+    }
+
+    $perm = (string)($body['musicPermission'] ?? $room['musicPermission'] ?? 'everyone');
+    if (!in_array($perm, ['host_only', 'moderators', 'everyone'], true)) {
+        jsonOut(['ok' => false, 'error' => 'Invalid music permission mode.'], 422);
+    }
+
+    $rawMods = is_array($body['moderators'] ?? null) ? $body['moderators'] : ($room['moderators'] ?? [$uid]);
+    $mods = [$uid];
+    foreach ($rawMods as $mId) {
+        if (is_string($mId) && $mId !== '' && !in_array($mId, $mods, true)) {
+            if ($db->users->findOne(['_id' => $mId])) {
+                $mods[] = $mId;
+            }
+        }
+    }
+
+    $db->rooms->updateOne(
+        ['_id' => $roomId],
+        ['$set' => ['musicPermission' => $perm, 'moderators' => $mods]]
+    );
+    jsonOut(['ok' => true, 'musicPermission' => $perm, 'moderators' => $mods]);
+}
+
+if ($action === 'room_message') {
+    requirePost();
+    requireCsrf();
+
+    $roomId = trim((string)($body['roomId'] ?? ''));
+    $text = trim((string)($body['text'] ?? ''));
+    $track = normalizeTrack($body['track'] ?? null);
+    if ($roomId === '' || ($text === '' && $track === null)) {
+        jsonOut(['ok' => false, 'error' => 'Room ID and message or valid track are required'], 422);
+    }
+
+    $roomDoc = $db->rooms->findOne(['_id' => $roomId]);
+    if (!$roomDoc) {
+        jsonOut(['ok' => false, 'error' => 'Room not found'], 404);
+    }
+    $room = normalizeDoc($roomDoc);
+
+    if ($track !== null && !canUserControlRoomMusic($room, $uid)) {
+        jsonOut(['ok' => false, 'error' => 'Only the room admin or moderators can queue songs. Request tracks in chat!'], 403);
+    }
+
+    $msg = [
+        'id' => uid('rm'),
+        'userId' => $uid,
+        'userName' => $user['name'] ?? 'Member',
+        'text' => $text !== '' ? mb_substr($text, 0, 1000) : ('Queued track: ' . $track['title'] . ($track['artist'] !== '' ? ' — ' . $track['artist'] : '')),
+        'time' => date('g:i A')
+    ];
+    $update = ['$push' => ['messages' => $msg], '$addToSet' => ['participants' => $uid]];
+    $nowMs = (int)round(microtime(true) * 1000);
+    if ($track !== null) {
+        $track['startSec'] = null;
+        $track['endSec'] = null;
+        $playback = [
+            'isPlaying' => true,
+            'positionSec' => 0.0,
+            'updatedAtMs' => $nowMs,
+            'updatedBy' => $uid,
+            'track' => $track
+        ];
+        $update['$set'] = ['nowPlaying' => $track, 'playback' => $playback];
+    }
+    $db->rooms->updateOne(['_id' => $roomId], $update);
+    jsonOut(['ok' => true, 'message' => $msg, 'nowPlaying' => $track, 'serverTimeMs' => $nowMs]);
+}
+
+if ($action === 'toggle_circle') {
+    requirePost();
+    requireCsrf();
+
+    $circleId = trim((string)($body['circleId'] ?? ''));
+    if ($circleId === '') {
+        jsonOut(['ok' => false, 'error' => 'Circle ID is required'], 422);
+    }
+    $circle = $db->circles->findOne(['_id' => $circleId]);
+    if (!$circle) {
+        jsonOut(['ok' => false, 'error' => 'Circle not found'], 404);
+    }
+    $members = array_values((array)($circle['members'] ?? []));
+    if (in_array($uid, $members, true)) {
+        $db->circles->updateOne(['_id' => $circleId], ['$pull' => ['members' => $uid]]);
+        $joined = false;
+    } else {
+        $db->circles->updateOne(['_id' => $circleId], ['$addToSet' => ['members' => $uid]]);
+        $joined = true;
+    }
+    jsonOut(['ok' => true, 'joined' => $joined]);
+}
+
+if ($action === 'messages') {
+    $peerId = trim((string)($_GET['peerId'] ?? ''));
+    if ($peerId === '') {
+        jsonOut(['ok' => true, 'messages' => []]);
+    }
+    $peer = $db->users->findOne(['_id' => $peerId]);
+    if (!$peer) {
+        jsonOut(['ok' => false, 'error' => 'Conversation partner not found'], 404);
+    }
+    $pair = [$uid, $peerId];
+    sort($pair);
+    $threadKey = implode('__', $pair);
+    $cursor = $db->messages->find(['threadKey' => $threadKey], ['sort' => ['createdAt' => 1]]);
+    $msgs = array_map(fn($m) => normalizeDoc($m), iterator_to_array($cursor));
+    jsonOut(['ok' => true, 'messages' => $msgs]);
+}
+
+if ($action === 'send_message') {
+    requirePost();
+    requireCsrf();
+
+    $peerId = trim((string)($body['peerId'] ?? ''));
+    $text = trim((string)($body['text'] ?? ''));
+    if ($peerId === '' || $text === '') {
+        jsonOut(['ok' => false, 'error' => 'Recipient and message required'], 422);
+    }
+    if ($peerId === $uid) {
+        jsonOut(['ok' => false, 'error' => 'Cannot send a direct message to yourself'], 422);
+    }
+    $peer = $db->users->findOne(['_id' => $peerId]);
+    if (!$peer) {
+        jsonOut(['ok' => false, 'error' => 'Recipient user not found'], 404);
+    }
+
+    $pair = [$uid, $peerId];
+    sort($pair);
+    $threadKey = implode('__', $pair);
+    $doc = [
+        '_id' => uid('m'),
+        'threadKey' => $threadKey,
+        'fromId' => $uid,
+        'toId' => $peerId,
+        'text' => mb_substr($text, 0, 2000),
+        'time' => date('g:i A'),
+        'createdAt' => new MongoDB\BSON\UTCDateTime()
+    ];
+    $db->messages->insertOne($doc);
+    jsonOut(['ok' => true, 'message' => normalizeDoc($doc)], 201);
+}
+
+if ($action === 'mark_notifications_read') {
+    requirePost();
+    requireCsrf();
+    $db->notifications->updateMany(['userId' => $uid], ['$set' => ['unread' => false]]);
+    jsonOut(['ok' => true]);
+}
+
+if ($action === 'upload') {
+    requirePost();
+    requireCsrf();
+
+    if (empty($_FILES['file'])) {
+        jsonOut(['ok' => false, 'error' => 'No file uploaded'], 400);
+    }
+    $file = $_FILES['file'];
+    $errCode = (int)($file['error'] ?? UPLOAD_ERR_NO_FILE);
+    if ($errCode !== UPLOAD_ERR_OK) {
+        $errMap = [
+            UPLOAD_ERR_INI_SIZE => 'Uploaded file exceeds server upload limit.',
+            UPLOAD_ERR_FORM_SIZE => 'Uploaded file exceeds form size limit.',
+            UPLOAD_ERR_PARTIAL => 'File was only partially uploaded.',
+            UPLOAD_ERR_NO_FILE => 'No file was uploaded.',
+            UPLOAD_ERR_NO_TMP_DIR => 'Missing temporary upload folder.',
+            UPLOAD_ERR_CANT_WRITE => 'Failed to write file to disk.',
+        ];
+        jsonOut(['ok' => false, 'error' => $errMap[$errCode] ?? 'Upload failed (error ' . $errCode . ').'], 400);
+    }
+
+    $maxBytes = 5 * 1024 * 1024;
+    if (($file['size'] ?? 0) <= 0 || $file['size'] > $maxBytes) {
+        jsonOut(['ok' => false, 'error' => 'Image must be between 1 byte and 5 MB.'], 422);
+    }
+
+    $ext = strtolower(pathinfo((string)$file['name'], PATHINFO_EXTENSION));
+    $allowed = ['jpg', 'jpeg', 'png', 'webp', 'gif'];
+    if (!in_array($ext, $allowed, true)) {
+        jsonOut(['ok' => false, 'error' => 'Only JPG, PNG, WEBP, or GIF images are allowed.'], 422);
+    }
+
+    $allowedMimes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+    $tmpPath = (string)$file['tmp_name'];
+    $mime = '';
+    if (function_exists('finfo_open')) {
+        $finfo = finfo_open(FILEINFO_MIME_TYPE);
+        if ($finfo !== false) {
+            $mime = (string)finfo_file($finfo, $tmpPath);
+            finfo_close($finfo);
+        }
+    }
+    $imgInfo = @getimagesize($tmpPath);
+    if (!is_array($imgInfo) || empty($imgInfo['mime']) || !in_array($imgInfo['mime'], $allowedMimes, true) || ($mime !== '' && !in_array($mime, $allowedMimes, true))) {
+        jsonOut(['ok' => false, 'error' => 'Uploaded file is not a valid image.'], 422);
+    }
+
+    $filename = uid('img') . '.' . $ext;
+    $uploadDir = dirname(__DIR__) . '/public/uploads';
+    $canWriteDisk = DB::isFallback() && (is_dir($uploadDir) || @mkdir($uploadDir, 0775, true)) && @is_writable($uploadDir);
+    if (!$canWriteDisk) {
+        $bytes = @file_get_contents($tmpPath);
+        if ($bytes === false) {
+            jsonOut(['ok' => false, 'error' => 'Failed to read uploaded image.'], 500);
+        }
+        $db->media->insertOne([
+            '_id' => $filename,
+            'mime' => $imgInfo['mime'],
+            'data' => base64_encode($bytes),
+            'createdAt' => new MongoDB\BSON\UTCDateTime()
+        ]);
+        jsonOut(['ok' => true, 'url' => '/uploads/' . $filename]);
+    }
+
+    $dest = $uploadDir . '/' . $filename;
+    if (!move_uploaded_file($tmpPath, $dest)) {
+        jsonOut(['ok' => false, 'error' => 'Failed to save uploaded image.'], 500);
+    }
+    jsonOut(['ok' => true, 'url' => '/uploads/' . $filename]);
+}
+
+jsonOut(['ok' => false, 'error' => 'Unknown social action'], 400);

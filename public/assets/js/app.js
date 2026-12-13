@@ -1,0 +1,3592 @@
+(() => {
+  const state = {
+    route: 'home',
+    user: null,
+    users: [],
+    posts: [],
+    stories: [],
+    rooms: [],
+    circles: [],
+    notifications: [],
+    mood: 'All',
+    search: '',
+    searchResults: { users: [], posts: [], circles: [] },
+    searchLoading: false,
+    viewingProfile: null,
+    viewingProfilePosts: [],
+    viewingProfileFollowing: false,
+    viewingProfileLoading: false,
+    activeRoomId: null,
+    activeRoomAccess: { isHost: false, canControlMusic: true },
+    activePeerId: 'u_zoya',
+    dmMessages: [],
+    lang: 'en',
+    theme: localStorage.getItem('baithak_theme') || 'light',
+    nowPlaying: null,
+    nowPlayingRoomTitle: '',
+    isPlaying: false,
+    autoplayBlocked: false,
+    loopAudio: true,
+    modal: null,
+    viewingStoryId: null,
+    selectedTrack: null,
+    selectedPhotoName: '',
+    selectedPhotoPreviewUrl: '',
+    spotifyResults: [],
+    spotifyQuery: '',
+    spotifyLoading: false,
+    spotifyError: '',
+    loggedOut: false,
+    authTab: 'login',
+    authError: '',
+    pendingEmail: '',
+    pendingDelivery: '',
+    csrfToken: '',
+    spotifyAuth: { connected: false, isPremium: false, product: '', displayName: '', redirectUri: '' }
+  };
+
+  let spotifyAbort = null;
+  let spotifyDebounce = null;
+  let currentPlayerTrackKey = '';
+  let roomPollTimer = null;
+  let dmPollTimer = null;
+  let isSyncingRoomAudio = false;
+  let shellBuilt = false;
+  let shellLang = '';
+  let shellTheme = '';
+  let shellLoggedOut = null;
+  let lastRenderedRoute = '';
+  let lastRoomSignature = '';
+  let lastRoomMessagesSig = '';
+  let lastDmSignature = '';
+  let lastNotifSig = '';
+  let lastRoomCount = -1;
+
+  // Player engine state ('spotify_sdk' | 'youtube' | 'audio' | '')
+  let activeEngine = '';
+  let ytPlayer = null;
+  let ytReady = false;
+  let ytPendingConfig = null;
+  let ytCandidateIndex = 0;
+  let ytKnownDuration = 0;
+  let spotifyPlayer = null;
+  let spotifyDeviceId = '';
+  let spotifySdkReady = false;
+  let spotifySdkInitPromise = null;
+  let sdkLastPosMs = 0;
+  let sdkLastUpdateTs = 0;
+  let sdkDurationMs = 0;
+  let progressTickTimer = null;
+  let clipBoundaryCooldownUntil = 0;
+  let playerMinimized = false;
+  let isSubmittingAction = false;
+
+  const spotifyCache = new Map();
+  const trackMediaCache = new Map();
+
+  function applyTheme(theme) {
+    state.theme = theme === 'dark' ? 'dark' : 'light';
+    document.documentElement.setAttribute('data-theme', state.theme);
+    localStorage.setItem('baithak_theme', state.theme);
+    const fav = document.getElementById('themeFavicon');
+    if (fav) {
+      fav.setAttribute('href', state.theme === 'dark' ? '/assets/img/logo-dark.svg' : '/assets/img/logo-light.svg');
+    }
+  }
+
+  applyTheme(state.theme);
+
+  async function api(url, opts = {}) {
+    const isForm = opts.body instanceof FormData;
+    const headers = isForm ? {} : { 'Content-Type': 'application/json' };
+    if (state.csrfToken) {
+      headers['X-CSRF-Token'] = state.csrfToken;
+    }
+    const res = await fetch(url, {
+      ...opts,
+      headers: { ...headers, ...(opts.headers || {}) },
+      body: isForm ? opts.body : (opts.body ? JSON.stringify(opts.body) : undefined)
+    });
+    const data = await res.json();
+    if (data && data.csrfToken) {
+      state.csrfToken = data.csrfToken;
+    }
+    if (res.status === 401 && data && data.loggedOut) {
+      state.loggedOut = true;
+      state.user = null;
+      stopAllPollers();
+      render();
+    }
+    return data;
+  }
+
+  function toast(msg) {
+    const existing = document.querySelector('.toast');
+    if (existing) existing.remove();
+    const el = document.createElement('div');
+    el.className = 'toast';
+    el.textContent = msg;
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), 3200);
+  }
+
+  function esc(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function safeUrl(url) {
+    const u = String(url ?? '').trim();
+    if (!u) return '';
+    if (u.startsWith('/uploads/')) return u;
+    if (/^https?:\/\//i.test(u)) return u;
+    return '';
+  }
+
+  function formatSec(sec) {
+    const s = Math.max(0, Math.floor(sec || 0));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${m}:${r < 10 ? '0' : ''}${r}`;
+  }
+
+  function extractSpotifyTrackId(track) {
+    if (!track) return '';
+    if (track.id && !String(track.id).startsWith('demo_')) {
+      return String(track.id);
+    }
+    if (track.uri && String(track.uri).startsWith('spotify:track:')) {
+      return String(track.uri).replace('spotify:track:', '');
+    }
+    if (track.spotifyUrl) {
+      const m = String(track.spotifyUrl).match(/\/track\/([a-zA-Z0-9]+)/);
+      if (m) return m[1];
+    }
+    return '';
+  }
+
+  function getTrackDurationSec(track) {
+    if (!track) return 180;
+    if (track.durationMs && Number(track.durationMs) > 0) {
+      return Math.max(10, Math.round(Number(track.durationMs) / 1000));
+    }
+    if (track.youtubeDurationSec && Number(track.youtubeDurationSec) > 0) {
+      return Math.max(10, Math.round(Number(track.youtubeDurationSec)));
+    }
+    return track.youtubeId ? 210 : 30;
+  }
+
+  async function resolveTrackMedia(track) {
+    if (!track) return { previewUrl: '', youtubeId: '', youtubeCandidates: [], youtubeDurationSec: 0 };
+    const key = ((track.title || '') + '|' + (track.artist || '')).toLowerCase().trim();
+    if (!key) {
+      return {
+        previewUrl: safeUrl(track.previewUrl),
+        youtubeId: track.youtubeId || '',
+        youtubeCandidates: Array.isArray(track.youtubeCandidates) ? track.youtubeCandidates : [],
+        youtubeDurationSec: Number(track.youtubeDurationSec || 0)
+      };
+    }
+
+    if (track.youtubeId && Array.isArray(track.youtubeCandidates) && track.youtubeCandidates.length) {
+      const existing = {
+        previewUrl: safeUrl(track.previewUrl),
+        youtubeId: track.youtubeId,
+        youtubeCandidates: track.youtubeCandidates,
+        youtubeDurationSec: Number(track.youtubeDurationSec || 0)
+      };
+      trackMediaCache.set(key, existing);
+      return existing;
+    }
+
+    if (trackMediaCache.has(key)) {
+      return trackMediaCache.get(key);
+    }
+
+    try {
+      const params = new URLSearchParams({
+        title: track.title || '',
+        artist: track.artist || '',
+        full: '1'
+      });
+      const res = await api('/api/music/preview.php?' + params.toString());
+      const info = {
+        previewUrl: (res.ok && res.previewUrl) ? safeUrl(res.previewUrl) : safeUrl(track.previewUrl),
+        youtubeId: (res.ok && res.youtubeId) ? String(res.youtubeId) : (track.youtubeId || ''),
+        youtubeCandidates: (res.ok && Array.isArray(res.youtubeCandidates)) ? res.youtubeCandidates : (track.youtubeCandidates || []),
+        youtubeDurationSec: (res.ok && res.youtubeDurationSec) ? Number(res.youtubeDurationSec) : 0
+      };
+      if (info.previewUrl || info.youtubeId) {
+        trackMediaCache.set(key, info);
+      }
+      return info;
+    } catch (_) {
+      return { previewUrl: safeUrl(track.previewUrl), youtubeId: track.youtubeId || '', youtubeCandidates: track.youtubeCandidates || [], youtubeDurationSec: 0 };
+    }
+  }
+
+  // ==================== FULL-SONG + CLIP AUDIO ENGINE ====================
+
+  function stopProgressTicker() {
+    if (progressTickTimer) {
+      clearInterval(progressTickTimer);
+      progressTickTimer = null;
+    }
+  }
+
+  function getActivePositionSec() {
+    if (activeEngine === 'spotify_sdk') {
+      if (state.isPlaying && sdkLastUpdateTs > 0) {
+        return Math.max(0, (sdkLastPosMs + (Date.now() - sdkLastUpdateTs)) / 1000);
+      }
+      return Math.max(0, sdkLastPosMs / 1000);
+    }
+    if (activeEngine === 'youtube' && ytPlayer && ytReady && typeof ytPlayer.getCurrentTime === 'function') {
+      try { return Number(ytPlayer.getCurrentTime() || 0); } catch (_) { return 0; }
+    }
+    const audio = document.getElementById('spotifyAudioPlayer');
+    return audio ? Number(audio.currentTime || 0) : 0;
+  }
+
+  function getActiveDurationSec() {
+    const t = state.nowPlaying;
+    if (activeEngine === 'spotify_sdk') {
+      if (sdkDurationMs > 0) return sdkDurationMs / 1000;
+      return getTrackDurationSec(t);
+    }
+    if (activeEngine === 'youtube') {
+      if (ytPlayer && ytReady && typeof ytPlayer.getDuration === 'function') {
+        try {
+          const d = Number(ytPlayer.getDuration() || 0);
+          if (d > 0) { ytKnownDuration = d; return d; }
+        } catch (_) {}
+      }
+      if (ytKnownDuration > 0) return ytKnownDuration;
+      return getTrackDurationSec(t);
+    }
+    const audio = document.getElementById('spotifyAudioPlayer');
+    if (audio && audio.duration > 0) return audio.duration;
+    return 30;
+  }
+
+  function seekActivePlayer(sec) {
+    const target = Math.max(0, Number(sec || 0));
+    if (activeEngine === 'spotify_sdk' && spotifyPlayer && spotifySdkReady) {
+      sdkLastPosMs = Math.floor(target * 1000);
+      sdkLastUpdateTs = Date.now();
+      spotifyPlayer.seek(sdkLastPosMs).catch(() => {});
+      return;
+    }
+    if (activeEngine === 'youtube' && ytPlayer && ytReady && typeof ytPlayer.seekTo === 'function') {
+      try { ytPlayer.seekTo(target, true); } catch (_) {}
+      return;
+    }
+    const audio = document.getElementById('spotifyAudioPlayer');
+    if (audio && audio.src) {
+      try { audio.currentTime = target; } catch (_) {}
+    }
+  }
+
+  function pauseActivePlayer() {
+    if (activeEngine === 'spotify_sdk' && spotifyPlayer && spotifySdkReady) {
+      spotifyPlayer.pause().catch(() => {});
+    }
+    if (activeEngine === 'youtube' && ytPlayer && ytReady && typeof ytPlayer.pauseVideo === 'function') {
+      try { ytPlayer.pauseVideo(); } catch (_) {}
+    }
+    const audio = document.getElementById('spotifyAudioPlayer');
+    if (audio && !audio.paused) {
+      audio.pause();
+    }
+    state.isPlaying = false;
+    updateGlobalPlayerButtons();
+  }
+
+  function resumeActivePlayer() {
+    state.autoplayBlocked = false;
+    if (activeEngine === 'spotify_sdk' && spotifyPlayer && spotifySdkReady) {
+      if (typeof spotifyPlayer.activateElement === 'function') {
+        try { spotifyPlayer.activateElement(); } catch (_) {}
+      }
+      const uri = state.nowPlaying ? ('spotify:track:' + extractSpotifyTrackId(state.nowPlaying)) : '';
+      if (sdkDurationMs === 0 && uri) {
+        playViaSpotifySdk(uri, sdkLastPosMs, true);
+        return;
+      }
+      spotifyPlayer.resume().then(() => {
+        state.isPlaying = true;
+        sdkLastUpdateTs = Date.now();
+        updateGlobalPlayerButtons();
+      }).catch(() => {
+        if (uri) playViaSpotifySdk(uri, sdkLastPosMs, true);
+      });
+      return;
+    }
+    if (activeEngine === 'youtube' && ytPlayer && ytReady && typeof ytPlayer.playVideo === 'function') {
+      try {
+        ytPlayer.unMute?.();
+        ytPlayer.playVideo();
+        state.isPlaying = true;
+        updateGlobalPlayerButtons();
+      } catch (_) {}
+      return;
+    }
+    const audio = document.getElementById('spotifyAudioPlayer');
+    if (audio && audio.src) {
+      audio.play().then(() => {
+        state.isPlaying = true;
+        state.autoplayBlocked = false;
+        updateGlobalPlayerButtons();
+      }).catch(() => {
+        state.autoplayBlocked = true;
+        updateGlobalPlayerButtons();
+      });
+    }
+  }
+
+  function startProgressTicker() {
+    stopProgressTicker();
+    progressTickTimer = setInterval(() => {
+      if (!state.nowPlaying) return;
+      const t = state.nowPlaying;
+      const isRoomTrack = !!state.nowPlayingRoomTitle;
+      const clipStart = (!isRoomTrack && t.startSec != null) ? Number(t.startSec) : 0;
+      const clipEnd = (!isRoomTrack && t.endSec != null && Number(t.endSec) > clipStart) ? Number(t.endSec) : 0;
+
+      const curSec = getActivePositionSec();
+      const totalDur = getActiveDurationSec();
+
+      if (clipEnd > clipStart && curSec >= clipEnd && state.isPlaying && Date.now() >= clipBoundaryCooldownUntil) {
+        clipBoundaryCooldownUntil = Date.now() + 850;
+        if (state.loopAudio && !isRoomTrack) {
+          seekActivePlayer(clipStart);
+        } else {
+          pauseActivePlayer();
+          seekActivePlayer(clipStart);
+        }
+      }
+
+      const fill = document.getElementById('playerProgressFill');
+      const curEl = document.getElementById('playerCurTime');
+      const durEl = document.getElementById('playerDurTime');
+
+      if (clipEnd > clipStart) {
+        const span = Math.max(1, clipEnd - clipStart);
+        const rel = Math.max(0, Math.min(span, curSec - clipStart));
+        if (fill) fill.style.width = Math.min(100, (rel / span) * 100) + '%';
+        if (curEl) curEl.textContent = formatSec(curSec);
+        if (durEl) durEl.textContent = formatSec(clipEnd);
+      } else {
+        if (fill && totalDur > 0) fill.style.width = Math.min(100, (curSec / totalDur) * 100) + '%';
+        if (curEl) curEl.textContent = formatSec(curSec);
+        if (durEl && totalDur > 0) durEl.textContent = formatSec(totalDur);
+      }
+    }, 250);
+  }
+
+  function destroyYtPlayer() {
+    if (ytPlayer) {
+      try { ytPlayer.destroy(); } catch (_) {}
+      ytPlayer = null;
+    }
+    ytReady = false;
+    ytKnownDuration = 0;
+  }
+
+  function handleYouTubeError() {
+    const t = state.nowPlaying;
+    if (!t) return;
+    const candidates = Array.isArray(t.youtubeCandidates) ? t.youtubeCandidates : [];
+    if (ytCandidateIndex + 1 < candidates.length) {
+      ytCandidateIndex++;
+      const nextId = candidates[ytCandidateIndex];
+      t.youtubeId = nextId;
+      if (ytPlayer && ytReady && typeof ytPlayer.loadVideoById === 'function') {
+        ytPlayer.loadVideoById({ videoId: nextId, startSeconds: Math.floor(ytPendingConfig?.seekSec || 0) });
+        return;
+      }
+    }
+    // Fall back to audio preview if all YouTube embed candidates fail
+    if (t.previewUrl) {
+      destroyYtPlayer();
+      activeEngine = 'audio';
+      playAudioElement(t, ytPendingConfig || {});
+    } else {
+      toast('Could not play this track stream.');
+      state.isPlaying = false;
+      updateGlobalPlayerButtons();
+    }
+  }
+
+  function mountOrUpdateYtPlayer(videoId, startSec, shouldPlay) {
+    ytPendingConfig = { videoId, seekSec: startSec, shouldPlay };
+    if (ytPlayer && ytReady && typeof ytPlayer.loadVideoById === 'function') {
+      const curData = typeof ytPlayer.getVideoData === 'function' ? ytPlayer.getVideoData() : null;
+      const curVid = curData && curData.video_id ? curData.video_id : '';
+      if (curVid !== videoId) {
+        ytKnownDuration = 0;
+        if (shouldPlay) {
+          ytPlayer.loadVideoById({ videoId, startSeconds: Math.floor(startSec) });
+        } else {
+          ytPlayer.cueVideoById({ videoId, startSeconds: Math.floor(startSec) });
+        }
+      } else {
+        if (Math.abs(getActivePositionSec() - startSec) > 2.2) {
+          ytPlayer.seekTo(startSec, true);
+        }
+        if (shouldPlay) ytPlayer.playVideo();
+        else ytPlayer.pauseVideo();
+      }
+      state.isPlaying = shouldPlay;
+      updateGlobalPlayerButtons();
+      startProgressTicker();
+      return;
+    }
+
+    const host = document.getElementById('ytPlayerMount');
+    if (!host) return;
+
+    const tryInit = () => {
+      if (!document.getElementById('ytPlayerMount')) return;
+      if (!window.YT || !window.YT.Player) {
+        const prevReady = window.onYouTubeIframeAPIReady;
+        window.onYouTubeIframeAPIReady = () => {
+          if (typeof prevReady === 'function') prevReady();
+          tryInit();
+        };
+        setTimeout(tryInit, 200);
+        return;
+      }
+      destroyYtPlayer();
+      ytPlayer = new window.YT.Player('ytPlayerMount', {
+        height: '185',
+        width: '100%',
+        videoId: ytPendingConfig.videoId,
+        playerVars: {
+          autoplay: ytPendingConfig.shouldPlay ? 1 : 0,
+          controls: 1,
+          disablekb: 0,
+          modestbranding: 1,
+          rel: 0,
+          playsinline: 1,
+          start: Math.floor(ytPendingConfig.seekSec || 0),
+          origin: window.location.origin
+        },
+        events: {
+          onReady: (ev) => {
+            ytReady = true;
+            try {
+              const d = Number(ev.target.getDuration() || 0);
+              if (d > 0) ytKnownDuration = d;
+              if (ytPendingConfig && ytPendingConfig.seekSec > 0) {
+                ev.target.seekTo(ytPendingConfig.seekSec, true);
+              }
+              if (ytPendingConfig && ytPendingConfig.shouldPlay) {
+                ev.target.playVideo();
+                state.isPlaying = true;
+              } else {
+                ev.target.pauseVideo();
+                state.isPlaying = false;
+              }
+            } catch (_) {}
+            updateGlobalPlayerButtons();
+            startProgressTicker();
+          },
+          onStateChange: (ev) => {
+            const PS = window.YT ? window.YT.PlayerState : null;
+            if (!PS) return;
+            if (ev.data === PS.PLAYING) {
+              state.isPlaying = true;
+              state.autoplayBlocked = false;
+              try {
+                const d = Number(ev.target.getDuration() || 0);
+                if (d > 0) ytKnownDuration = d;
+              } catch (_) {}
+              updateGlobalPlayerButtons();
+            } else if (ev.data === PS.PAUSED) {
+              state.isPlaying = false;
+              updateGlobalPlayerButtons();
+            } else if (ev.data === PS.ENDED) {
+              const isRoom = !!state.nowPlayingRoomTitle;
+              if (state.loopAudio && !isRoom) {
+                ev.target.seekTo(0, true);
+                ev.target.playVideo();
+              } else {
+                state.isPlaying = false;
+                updateGlobalPlayerButtons();
+              }
+            } else if (ev.data === PS.UNSTARTED && ytPendingConfig && ytPendingConfig.shouldPlay) {
+              setTimeout(() => {
+                if (ytPlayer && typeof ytPlayer.getPlayerState === 'function') {
+                  const s = ytPlayer.getPlayerState();
+                  if (s === -1 || s === 5) {
+                    state.autoplayBlocked = true;
+                    updateGlobalPlayerButtons();
+                  }
+                }
+              }, 1400);
+            }
+          },
+          onError: () => {
+            handleYouTubeError();
+          }
+        }
+      });
+    };
+    tryInit();
+  }
+
+  function playAudioElement(target, opts = {}) {
+    const audio = document.getElementById('spotifyAudioPlayer');
+    if (!audio || !target.previewUrl) return false;
+    const isRoom = !!opts.roomTitle;
+    const clipStart = (!isRoom && target.startSec != null) ? Number(target.startSec) : 0;
+    const seekSec = opts.seekSec != null ? Number(opts.seekSec) : clipStart;
+    const shouldPlay = opts.shouldPlay !== false;
+
+    const sameSrc = audio.src === target.previewUrl;
+    if (!sameSrc) {
+      audio.src = target.previewUrl;
+    }
+    audio.loop = state.loopAudio && !isRoom && target.endSec == null;
+    if (Math.abs((audio.currentTime || 0) - seekSec) > 1.8) {
+      try { audio.currentTime = seekSec; } catch (_) {}
+    }
+    startProgressTicker();
+    if (shouldPlay) {
+      audio.play().then(() => {
+        state.isPlaying = true;
+        state.autoplayBlocked = false;
+        updateGlobalPlayerButtons();
+      }).catch(() => {
+        state.isPlaying = false;
+        state.autoplayBlocked = true;
+        updateGlobalPlayerButtons();
+      });
+    } else {
+      audio.pause();
+      state.isPlaying = false;
+      updateGlobalPlayerButtons();
+    }
+    return true;
+  }
+
+  async function fetchSpotifyOAuthToken() {
+    const res = await api('/api/spotify/token.php');
+    if (res && res.ok) {
+      state.spotifyAuth = {
+        connected: !!res.connected,
+        isPremium: !!res.isPremium,
+        product: res.product || '',
+        displayName: res.displayName || '',
+        redirectUri: res.redirectUri || ''
+      };
+      return res.accessToken || '';
+    }
+    return '';
+  }
+
+  function ensureSpotifySdkReady() {
+    if (spotifySdkReady && spotifyDeviceId && spotifyPlayer) {
+      return Promise.resolve(true);
+    }
+    if (spotifySdkInitPromise) return spotifySdkInitPromise;
+
+    spotifySdkInitPromise = new Promise((resolve) => {
+      const startSdk = () => {
+        if (!window.Spotify || !window.Spotify.Player) {
+          setTimeout(startSdk, 200);
+          return;
+        }
+        if (spotifyPlayer) {
+          resolve(!!spotifyDeviceId);
+          return;
+        }
+        spotifyPlayer = new window.Spotify.Player({
+          name: 'Baithak Web Player',
+          getOAuthToken: async (cb) => {
+            const tok = await fetchSpotifyOAuthToken();
+            cb(tok || '');
+          },
+          volume: 0.85
+        });
+
+        spotifyPlayer.addListener('ready', ({ device_id }) => {
+          spotifyDeviceId = device_id;
+          spotifySdkReady = true;
+          resolve(true);
+        });
+        spotifyPlayer.addListener('not_ready', () => {
+          spotifySdkReady = false;
+        });
+        spotifyPlayer.addListener('account_error', () => {
+          state.spotifyAuth.isPremium = false;
+          spotifySdkReady = false;
+          toast('Spotify Premium required for Web Playback SDK. Using YouTube fallback.');
+          resolve(false);
+        });
+        spotifyPlayer.addListener('authentication_error', () => {
+          spotifySdkReady = false;
+          resolve(false);
+        });
+        spotifyPlayer.addListener('player_state_changed', (st) => {
+          if (!st || activeEngine !== 'spotify_sdk') return;
+          state.isPlaying = !st.paused;
+          sdkLastPosMs = Number(st.position || 0);
+          sdkLastUpdateTs = Date.now();
+          sdkDurationMs = Number(st.duration || 0);
+          updateGlobalPlayerButtons();
+        });
+        spotifyPlayer.connect().then((ok) => {
+          if (!ok) resolve(false);
+        }).catch(() => resolve(false));
+      };
+
+      const prevSdkCb = window.onSpotifyWebPlaybackSDKReady;
+      window.onSpotifyWebPlaybackSDKReady = () => {
+        if (typeof prevSdkCb === 'function') prevSdkCb();
+        startSdk();
+      };
+      startSdk();
+
+      setTimeout(() => {
+        if (!spotifySdkReady) resolve(false);
+      }, 9000);
+    });
+
+    return spotifySdkInitPromise.finally(() => {
+      if (!spotifySdkReady) spotifySdkInitPromise = null;
+    });
+  }
+
+  async function playViaSpotifySdk(uri, positionMs, shouldPlay) {
+    const ready = await ensureSpotifySdkReady();
+    if (!ready || !spotifyDeviceId) return false;
+    const token = await fetchSpotifyOAuthToken();
+    if (!token) return false;
+
+    if (typeof spotifyPlayer?.activateElement === 'function') {
+      try { spotifyPlayer.activateElement(); } catch (_) {}
+    }
+
+    if (!shouldPlay) {
+      sdkLastPosMs = positionMs;
+      sdkLastUpdateTs = Date.now();
+      await fetch('https://api.spotify.com/v1/me/player/pause?device_id=' + encodeURIComponent(spotifyDeviceId), {
+        method: 'PUT',
+        headers: { Authorization: 'Bearer ' + token }
+      }).catch(() => {});
+      state.isPlaying = false;
+      updateGlobalPlayerButtons();
+      startProgressTicker();
+      return true;
+    }
+
+    const attemptPlay = async () => fetch('https://api.spotify.com/v1/me/player/play?device_id=' + encodeURIComponent(spotifyDeviceId), {
+      method: 'PUT',
+      headers: {
+        Authorization: 'Bearer ' + token,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        uris: [uri],
+        position_ms: Math.max(0, Math.floor(positionMs || 0))
+      })
+    });
+
+    let res = await attemptPlay();
+    if (res.status === 404) {
+      // Transfer playback to Baithak Web Player first, then retry play
+      await fetch('https://api.spotify.com/v1/me/player', {
+        method: 'PUT',
+        headers: {
+          Authorization: 'Bearer ' + token,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ device_ids: [spotifyDeviceId], play: false })
+      }).catch(() => {});
+      await new Promise(r => setTimeout(r, 600));
+      res = await attemptPlay();
+    }
+
+    if (!res.ok && res.status !== 204) {
+      if (res.status === 403 || res.status === 401) {
+        state.autoplayBlocked = true;
+        updateGlobalPlayerButtons();
+        return true;
+      }
+      return false;
+    }
+
+    sdkLastPosMs = Math.max(0, Math.floor(positionMs || 0));
+    sdkLastUpdateTs = Date.now();
+    state.isPlaying = true;
+    state.autoplayBlocked = false;
+    updateGlobalPlayerButtons();
+    startProgressTicker();
+    return true;
+  }
+
+  async function playTrack(track, opts = {}) {
+    if (!track) return;
+    let target = { ...track };
+    const roomTitle = opts.roomTitle || '';
+    const isRoom = !!roomTitle;
+    if (isRoom) {
+      target.startSec = null;
+      target.endSec = null;
+    }
+
+    const shouldPlay = opts.shouldPlay !== false;
+    const trackId = extractSpotifyTrackId(target);
+    const prefSource = target.source || (state.spotifyAuth.isPremium ? 'spotify' : 'youtube');
+    const clipStart = (!isRoom && target.startSec != null) ? Number(target.startSec) : 0;
+    const seekSec = opts.seekSec !== undefined ? Number(opts.seekSec) : clipStart;
+
+    const audio = document.getElementById('spotifyAudioPlayer');
+    const canSpotifySdk = state.spotifyAuth.isPremium && !!trackId && (isRoom ? prefSource !== 'youtube' : prefSource === 'spotify');
+
+    if (canSpotifySdk) {
+      destroyYtPlayer();
+      if (audio) {
+        audio.pause();
+        audio.removeAttribute('src');
+        audio.load();
+      }
+      state.nowPlaying = { ...target, source: 'spotify' };
+      state.nowPlayingRoomTitle = roomTitle;
+      state.autoplayBlocked = false;
+      activeEngine = 'spotify_sdk';
+      sdkLastPosMs = Math.round(seekSec * 1000);
+      sdkLastUpdateTs = Date.now();
+      sdkDurationMs = Number(target.durationMs || 0);
+      renderGlobalPlayer(true);
+
+      const sdkOk = await playViaSpotifySdk('spotify:track:' + trackId, seekSec * 1000, shouldPlay);
+      if (sdkOk) return;
+
+      // If the track explicitly selected Spotify and SDK device couldn't play (e.g. non-HTTPS phone LAN IP),
+      // stay on official Spotify Embed instead of switching a Premium user's Spotify selection to YouTube
+      if (target.source === 'spotify') {
+        activeEngine = '';
+        state.isPlaying = shouldPlay;
+        renderGlobalPlayer(true);
+        toast('Spotify SDK device unavailable on this origin; using Spotify Embed.');
+        return;
+      }
+    }
+
+    // For a feed post explicitly shared via Spotify when viewer has no Premium SDK, show Spotify Embed directly
+    if (!isRoom && prefSource === 'spotify' && trackId && !state.spotifyAuth.isPremium) {
+      destroyYtPlayer();
+      if (audio) {
+        audio.pause();
+        audio.removeAttribute('src');
+        audio.load();
+      }
+      state.nowPlaying = { ...target, source: 'spotify' };
+      state.nowPlayingRoomTitle = '';
+      activeEngine = '';
+      state.isPlaying = shouldPlay;
+      renderGlobalPlayer(true);
+      return;
+    }
+
+    const media = await resolveTrackMedia(target);
+    if (media.previewUrl) target.previewUrl = media.previewUrl;
+    if (media.youtubeId && !target.youtubeId) target.youtubeId = media.youtubeId;
+    if (media.youtubeCandidates && media.youtubeCandidates.length && (!target.youtubeCandidates || !target.youtubeCandidates.length)) {
+      target.youtubeCandidates = media.youtubeCandidates;
+    }
+    if (media.youtubeDurationSec && !target.durationMs) {
+      target.durationMs = media.youtubeDurationSec * 1000;
+    }
+
+    state.nowPlaying = target;
+    state.nowPlayingRoomTitle = roomTitle;
+    state.autoplayBlocked = false;
+    ytCandidateIndex = 0;
+
+    const useYoutube = !!target.youtubeId;
+
+    if (useYoutube) {
+      if (spotifyPlayer && spotifySdkReady) {
+        spotifyPlayer.pause().catch(() => {});
+      }
+      if (audio) {
+        audio.pause();
+        audio.removeAttribute('src');
+        audio.load();
+      }
+      activeEngine = 'youtube';
+      renderGlobalPlayer(true);
+      mountOrUpdateYtPlayer(target.youtubeId, seekSec, shouldPlay);
+      return;
+    }
+
+    destroyYtPlayer();
+    if (target.previewUrl) {
+      activeEngine = 'audio';
+      renderGlobalPlayer(true);
+      playAudioElement(target, { roomTitle, seekSec, shouldPlay });
+      return;
+    }
+
+    activeEngine = '';
+    state.isPlaying = !!trackId && shouldPlay;
+    renderGlobalPlayer(true);
+    if (!trackId) {
+      toast('Audio stream unavailable for this track.');
+    }
+  }
+
+  function toggleAudio() {
+    if (activeEngine === 'spotify_sdk' && spotifyPlayer && spotifySdkReady) {
+      if (state.isPlaying) pauseActivePlayer();
+      else resumeActivePlayer();
+      return;
+    }
+    if (activeEngine === 'youtube' && ytPlayer && ytReady) {
+      try {
+        const PS = window.YT ? window.YT.PlayerState : null;
+        const st = ytPlayer.getPlayerState ? ytPlayer.getPlayerState() : -1;
+        if (PS && (st === PS.PLAYING || st === PS.BUFFERING)) {
+          pauseActivePlayer();
+        } else {
+          resumeActivePlayer();
+        }
+      } catch (_) {}
+      return;
+    }
+    const audio = document.getElementById('spotifyAudioPlayer');
+    if (!audio || !audio.src) return;
+    if (audio.paused) resumeActivePlayer();
+    else pauseActivePlayer();
+  }
+
+  // ==================== ROOM & DM POLLERS (NO BLINK) ====================
+
+  function stopRoomPolling() {
+    if (roomPollTimer) {
+      clearInterval(roomPollTimer);
+      roomPollTimer = null;
+    }
+  }
+
+  function stopDmPolling() {
+    if (dmPollTimer) {
+      clearInterval(dmPollTimer);
+      dmPollTimer = null;
+    }
+  }
+
+  function stopAllPollers() {
+    stopRoomPolling();
+    stopDmPolling();
+  }
+
+  function startRoomPolling() {
+    stopRoomPolling();
+    if (state.route !== 'rooms' || !state.activeRoomId || state.loggedOut) return;
+    roomPollTimer = setInterval(() => {
+      if (state.route === 'rooms' && state.activeRoomId && !state.loggedOut) {
+        syncRoomState(state.activeRoomId, false);
+      } else {
+        stopRoomPolling();
+      }
+    }, 2800);
+  }
+
+  function startDmPolling() {
+    stopDmPolling();
+    if (state.route !== 'messages' || !state.activePeerId || state.loggedOut) return;
+    dmPollTimer = setInterval(() => {
+      if (state.route === 'messages' && state.activePeerId && !state.loggedOut) {
+        loadMessages(state.activePeerId, { silent: true });
+      } else {
+        stopDmPolling();
+      }
+    }, 3000);
+  }
+
+  function getRoomSignature(room, access) {
+    if (!room) return '';
+    return JSON.stringify({
+      id: room.id,
+      title: room.title,
+      perm: room.musicPermission,
+      mods: room.moderators || [],
+      parts: (room.participants || []).length,
+      trackId: room.nowPlaying ? (room.nowPlaying.id || room.nowPlaying.title) : '',
+      playing: room.playback ? !!room.playback.isPlaying : false,
+      msgs: (room.messages || []).map(m => m.id),
+      host: !!access.isHost,
+      ctrl: !!access.canControlMusic,
+      sp: `${state.spotifyAuth.connected}:${state.spotifyAuth.isPremium}`,
+      rooms: state.rooms.map(r => `${r.id}:${(r.participants || []).length}`)
+    });
+  }
+
+  async function syncRoomState(roomId, autoPlayOnJoin = true) {
+    if (!roomId) return;
+    const data = await api('/api/social.php?action=room_state&roomId=' + encodeURIComponent(roomId));
+    if (!data.ok || !data.room) return;
+    // Abort UI/audio updates if user already navigated away from this room
+    if (state.route !== 'rooms' || state.activeRoomId !== roomId) return;
+
+    const idx = state.rooms.findIndex(r => r.id === roomId);
+    if (idx >= 0) state.rooms[idx] = data.room;
+    else state.rooms.unshift(data.room);
+
+    state.activeRoomAccess = {
+      isHost: !!data.isHost,
+      canControlMusic: !!data.canControlMusic
+    };
+
+    const pb = data.room.playback;
+    if (pb && pb.track && (pb.isPlaying || autoPlayOnJoin)) {
+      const serverNow = Number(data.serverTimeMs || Date.now());
+      const elapsedSec = pb.isPlaying ? Math.max(0, (serverNow - Number(pb.updatedAtMs || serverNow)) / 1000) : 0;
+      const fullDurSec = getTrackDurationSec(pb.track);
+      const rawTarget = Math.max(0, Number(pb.positionSec || 0) + elapsedSec);
+      const targetSec = fullDurSec > 0 ? Math.min(fullDurSec - 1, rawTarget) : rawTarget;
+
+      const currentTrackKey = state.nowPlaying ? (state.nowPlaying.id || state.nowPlaying.title) : '';
+      const roomTrackKey = pb.track.id || pb.track.title;
+      const needsTrackChange = currentTrackKey !== roomTrackKey || state.nowPlayingRoomTitle !== data.room.title;
+
+      if (needsTrackChange) {
+        if (!isSyncingRoomAudio && (pb.isPlaying || autoPlayOnJoin)) {
+          isSyncingRoomAudio = true;
+          await playTrack(pb.track, {
+            roomTitle: data.room.title,
+            seekSec: targetSec,
+            shouldPlay: !!pb.isPlaying
+          });
+          isSyncingRoomAudio = false;
+        }
+      } else if (!isSyncingRoomAudio && state.nowPlaying) {
+        const curPos = getActivePositionSec();
+        const drift = Math.abs(curPos - targetSec);
+        if (pb.isPlaying && !state.isPlaying && !state.autoplayBlocked) {
+          seekActivePlayer(targetSec);
+          resumeActivePlayer();
+        } else if (!pb.isPlaying && state.isPlaying) {
+          pauseActivePlayer();
+          seekActivePlayer(targetSec);
+        } else if (pb.isPlaying && drift > 3.8 && activeEngine) {
+          seekActivePlayer(targetSec);
+        }
+      }
+    }
+
+    if (state.route === 'rooms') {
+      updateRoomViewInPlace();
+    }
+  }
+
+  async function loadBootstrap() {
+    const qp = new URLSearchParams(window.location.search);
+    const spStatusParam = qp.get('spotify');
+    const spTierParam = qp.get('tier');
+    const spErrorParam = qp.get('spotify_error');
+    if (spStatusParam || spErrorParam) {
+      try { window.history.replaceState({}, '', '/'); } catch (_) {}
+    }
+
+    const data = await api('/api/social.php?action=bootstrap&withPosts=1');
+    if (data.csrfToken) state.csrfToken = data.csrfToken;
+    if (data.loggedOut || !data.user) {
+      state.loggedOut = true;
+      state.user = null;
+      stopAllPollers();
+      render();
+      return;
+    }
+    if (data.ok) {
+      state.loggedOut = false;
+      state.user = data.user;
+      if (data.spotify) state.spotifyAuth = data.spotify;
+      state.users = data.users || [];
+      state.stories = data.stories || [];
+      state.rooms = data.rooms || [];
+      state.circles = data.circles || [];
+      state.notifications = data.notifications || [];
+      if (Array.isArray(data.posts)) {
+        state.posts = data.posts;
+      }
+      if (!state.activeRoomId && state.rooms.length) {
+        state.activeRoomId = state.rooms[0].id;
+      }
+      const peers = state.users.filter(x => x.id !== state.user.id);
+      if (peers.length && !peers.some(x => x.id === state.activePeerId)) {
+        state.activePeerId = peers[0].id;
+      }
+    } else if (data.error) {
+      toast(data.error);
+    }
+
+    if (spErrorParam) {
+      toast(spErrorParam);
+    } else if (spStatusParam === 'connected') {
+      toast(spTierParam === 'premium'
+        ? 'Spotify Premium linked! Full Spotify playback unlocked.'
+        : 'Spotify linked (Free tier — YouTube playback active).');
+    }
+
+    if (!Array.isArray(data?.posts)) {
+      await loadPosts();
+    } else {
+      render();
+    }
+  }
+
+  async function loadPosts() {
+    const params = new URLSearchParams({
+      action: 'list',
+      mood: state.mood,
+      q: state.search
+    });
+    const data = await api('/api/posts.php?' + params.toString());
+    if (data.ok) {
+      state.posts = data.posts;
+    }
+    render();
+  }
+
+  async function runGlobalSearch(query) {
+    const q = (query || '').trim();
+    state.search = query;
+    if (!q) {
+      state.searchResults = { users: [], posts: [], circles: [] };
+      if (state.route === 'search') {
+        state.route = 'home';
+      }
+      await loadPosts();
+      return;
+    }
+    state.route = 'search';
+    stopAllPollers();
+    state.searchLoading = true;
+    render();
+    const data = await api('/api/social.php?action=search&q=' + encodeURIComponent(q));
+    state.searchLoading = false;
+    if (data.ok) {
+      state.searchResults = {
+        users: data.users || [],
+        posts: data.posts || [],
+        circles: data.circles || []
+      };
+    }
+    render();
+  }
+
+  async function openUserProfile(userId) {
+    if (!userId) return;
+    if (state.user && userId === state.user.id) {
+      state.route = 'profile';
+      stopAllPollers();
+      render();
+      return;
+    }
+    stopAllPollers();
+    state.route = 'user';
+    state.viewingProfileLoading = true;
+    state.viewingProfile = null;
+    state.viewingProfilePosts = [];
+    render();
+
+    const data = await api('/api/social.php?action=user_profile&userId=' + encodeURIComponent(userId));
+    state.viewingProfileLoading = false;
+    if (data.ok) {
+      state.viewingProfile = data.profile;
+      state.viewingProfilePosts = data.posts || [];
+      state.viewingProfileFollowing = !!data.isFollowing;
+    } else {
+      toast(data.error || 'Could not load profile');
+      state.route = 'home';
+    }
+    render();
+  }
+
+  async function loadMessages(peerId, opts = {}) {
+    if (!peerId) return;
+    const peerChanged = state.activePeerId !== peerId;
+    state.activePeerId = peerId;
+    const data = await api('/api/social.php?action=messages&peerId=' + encodeURIComponent(peerId));
+    if (state.route !== 'messages' || state.activePeerId !== peerId) return;
+    if (data.ok) {
+      state.dmMessages = data.messages || [];
+      const newSig = peerId + '|' + state.dmMessages.map(m => m.id).join(',');
+      if (opts.silent && newSig === lastDmSignature && !peerChanged) {
+        return;
+      }
+      if (document.getElementById('dmChatLog')) {
+        updateMessagesViewInPlace();
+      } else {
+        render();
+      }
+      lastDmSignature = newSig;
+    }
+  }
+
+  async function searchSpotify(query) {
+    const q = (query || '').trim() || 'Taimour Baig';
+    const cacheKey = q.toLowerCase();
+    state.spotifyQuery = query ?? '';
+    state.spotifyError = '';
+
+    if (spotifyCache.has(cacheKey)) {
+      state.spotifyResults = spotifyCache.get(cacheKey);
+      state.spotifyLoading = false;
+      renderSpotifyModalParts();
+      return;
+    }
+
+    state.spotifyLoading = true;
+    renderSpotifyModalParts();
+
+    if (spotifyAbort) spotifyAbort.abort();
+    spotifyAbort = new AbortController();
+
+    try {
+      const res = await fetch('/api/spotify/search.php?q=' + encodeURIComponent(q), {
+        signal: spotifyAbort.signal
+      });
+      const data = await res.json();
+      if (data.ok) {
+        state.spotifyResults = data.tracks || [];
+        spotifyCache.set(cacheKey, state.spotifyResults);
+        state.spotifyError = state.spotifyResults.length ? '' : 'No matching songs found.';
+      } else {
+        state.spotifyError = data.error || 'Music search failed';
+      }
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      state.spotifyError = 'Music search failed. Please try again.';
+    } finally {
+      state.spotifyLoading = false;
+      renderSpotifyModalParts();
+    }
+  }
+
+  // ==================== HTML TEMPLATES ====================
+
+  function avatarHtml(name, color = '#0E8A8C', size = 40) {
+    const init = (name || 'B').trim().charAt(0).toUpperCase();
+    const safeColor = /^#[0-9a-fA-F]{3,8}$/.test(color || '') ? color : '#0E8A8C';
+    return `<div class="avatar avatar-${size}" style="background:${safeColor}">${esc(init)}</div>`;
+  }
+
+  function renderLogoSvg(variant) {
+    const isDark = variant === 'dark';
+    const bg = isDark ? '#111A1B' : '#FAF6EE';
+    const teal = isDark ? '#2EC4C6' : '#0E8A8C';
+    const saffron = '#F2A93B';
+    const textInk = isDark ? '#FAF6EE' : '#111A1B';
+    const cls = isDark ? 'brand-logo logo-dark' : 'brand-logo logo-light';
+    const angles = [0, 45, 90, 135, 180, 225, 270, 315];
+
+    return `
+      <svg class="${cls}" viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Baithak Logo">
+        <rect width="200" height="200" rx="44" fill="${bg}"/>
+        <circle cx="100" cy="100" r="38" fill="${bg}" stroke="${teal}" stroke-width="3.5"/>
+        <text x="100" y="109" text-anchor="middle" font-family="'Noto Naskh Arabic','Amiri','Traditional Arabic','Segoe UI',serif" font-size="31" font-weight="700" fill="${textInk}" direction="rtl">بیٹھک</text>
+        ${angles.map((deg, idx) => {
+          const c = idx % 2 === 0 ? teal : saffron;
+          return `
+            <g transform="rotate(${deg} 100 100)" fill="${c}" stroke="${c}">
+              <circle cx="100" cy="44" r="9.5" stroke="none"/>
+              <path d="M 83.6 22.7 A 79 79 0 0 1 116.4 22.7" fill="none" stroke-width="17" stroke-linecap="round"/>
+            </g>
+          `;
+        }).join('')}
+      </svg>
+    `;
+  }
+
+  function renderBrandLogoBox() {
+    return `
+      <div class="brand-logo-wrap">
+        ${renderLogoSvg('light')}
+        ${renderLogoSvg('dark')}
+      </div>
+    `;
+  }
+
+  function renderTrackCard(track, isRoomCard = false) {
+    if (!track) return '';
+    const encoded = esc(JSON.stringify(track));
+    const art = safeUrl(track.albumArt);
+    const hasClip = !isRoomCard && track.startSec != null && track.endSec != null && Number(track.endSec) > Number(track.startSec);
+    const durSec = getTrackDurationSec(track);
+    const srcLabel = track.source === 'spotify' ? 'Spotify' : (track.source === 'youtube' ? 'YouTube' : 'In-App Audio');
+    const sub = isRoomCard
+      ? `${track.artist} • Full Song (${formatSec(durSec)})`
+      : (hasClip
+          ? `${track.artist} • ${srcLabel} • Clip ${formatSec(track.startSec)} – ${formatSec(track.endSec)}`
+          : `${track.artist} • ${srcLabel}`);
+    return `
+      <div class="spotify-track-card">
+        ${art ? `<img class="art" src="${esc(art)}" alt="">` : `<div class="art-fallback">🎵</div>`}
+        <div class="grow">
+          <strong>${esc(track.title)}</strong>
+          <span>${esc(sub)}</span>
+        </div>
+        <button type="button" class="spotify-play-btn" data-play-track='${encoded}' title="Play in Baithak">▶</button>
+      </div>
+    `;
+  }
+
+  function renderPostCard(p, u) {
+    const liked = (p.likes || []).includes(u.id);
+    const saved = (p.savedBy || []).includes(u.id);
+    const canDelete = p.isMine || p.authorId === u.id || u.role === 'admin';
+    const canViewAuthor = !p.anonymous && !!p.authorId;
+    return `
+      <article class="post-card" data-post-id="${esc(p.id)}">
+        <div class="post-header">
+          ${canViewAuthor ? `
+            <button type="button" class="author-link" data-view-user="${esc(p.authorId)}" title="View ${esc(p.authorName)}'s profile">
+              ${avatarHtml(p.authorName, p.authorColor, 40)}
+            </button>
+          ` : avatarHtml(p.authorName, p.authorColor, 40)}
+          <div class="post-author">
+            <div class="name-row">
+              ${canViewAuthor ? `
+                <button type="button" class="author-link" data-view-user="${esc(p.authorId)}">
+                  <strong>${esc(p.authorName)}</strong>
+                </button>
+              ` : `<strong>${esc(p.authorName)}</strong>`}
+              ${p.verified ? '<span style="color:var(--teal);font-size:12px">✔</span>' : ''}
+              <span class="mood-chip">${esc(p.mood || 'Chill')}</span>
+            </div>
+            <span class="meta">${esc(p.authorHandle)} • ${esc(p.circle || 'General')}</span>
+          </div>
+        </div>
+        <div class="post-copy">${esc(p.text)}</div>
+        ${(p.images && p.images.length) ? `<div class="post-images">${p.images.map(img => safeUrl(img) ? `<img src="${esc(safeUrl(img))}" alt="">` : '').join('')}</div>` : ''}
+        ${p.track ? renderTrackCard(p.track, false) : ''}
+        ${(p.tags && p.tags.length) ? `<div class="post-tags">${p.tags.map(t => `<span data-tag="${esc(t)}">#${esc(t)}</span>`).join('')}</div>` : ''}
+        <div class="post-actions">
+          <button type="button" class="${liked ? 'action-liked' : ''}" data-like-post="${esc(p.id)}">
+            ♥ <span>${(p.likes || []).length}</span>
+          </button>
+          <button type="button" data-focus-comment="${esc(p.id)}">
+            💬 <span>${(p.comments || []).length}</span>
+          </button>
+          ${canDelete ? `<button type="button" class="delete-action" data-delete-post="${esc(p.id)}" title="Delete post">🗑️</button>` : ''}
+          <button type="button" class="save-action ${saved ? 'saved' : ''}" data-save-post="${esc(p.id)}" title="Bookmark">
+            🔖
+          </button>
+        </div>
+        <div class="comment-list ${(p.comments || []).length === 0 ? 'empty' : ''}">
+          ${(p.comments || []).map(c => `
+            <div class="comment-row">
+              <div class="bubble">
+                ${c.userId ? `<button type="button" class="author-link" data-view-user="${esc(c.userId)}"><strong>${esc(c.userName)}</strong></button>` : `<strong>${esc(c.userName)}</strong>`}
+                <span style="color:var(--muted);font-size:11px">${esc(c.time)}</span>
+                <p style="margin:3px 0 0">${esc(c.text)}</p>
+              </div>
+            </div>
+          `).join('')}
+          <form class="comment-input-row" data-comment-form="${esc(p.id)}">
+            <input type="text" placeholder="Write a thoughtful reply…" required>
+            <button class="btn btn-sm btn-primary" type="submit">Send</button>
+          </form>
+        </div>
+      </article>
+    `;
+  }
+
+  function renderSidebar() {
+    const u = state.user || { name: 'Member', handle: '@member', color: '#0E8A8C' };
+    const unreadCount = state.notifications.filter(n => n.unread).length;
+    const navItems = [
+      { id: 'home', label: state.lang === 'ur' ? 'ہوم فیڈ' : 'Home Feed', icon: 'home' },
+      { id: 'rooms', label: state.lang === 'ur' ? 'لائیو بیٹھک رومز' : 'Baithak Rooms', icon: 'radio', live: true },
+      { id: 'messages', label: state.lang === 'ur' ? 'پیغامات' : 'Messages', icon: 'send' },
+      { id: 'circles', label: state.lang === 'ur' ? 'سرکلز' : 'Circles', icon: 'compass' },
+      { id: 'notifications', label: state.lang === 'ur' ? 'اطلاعات' : 'Notifications', icon: 'bell', badge: unreadCount },
+      { id: 'profile', label: state.lang === 'ur' ? 'پروفائل اور سیٹنگز' : 'Profile & Settings', icon: 'settings' }
+    ];
+
+    return `
+      <aside class="sidebar">
+        <div class="brand-mark" data-route="home">
+          ${renderBrandLogoBox()}
+          <div>
+            <strong>baithak</strong>
+            <span class="brand-sub">a gathering place</span>
+          </div>
+        </div>
+        <button type="button" class="profile-mini" data-route="profile" id="sidebarProfileMini">
+          ${avatarHtml(u.name, u.color, 40)}
+          <div class="grow">
+            <strong>${esc(u.name)}</strong>
+            <span>${esc(u.handle)}</span>
+          </div>
+        </button>
+        <div class="nav-label">Navigation</div>
+        <nav class="main-nav">
+          ${navItems.map(item => `
+            <button type="button" class="nav-item ${state.route === item.id ? 'active' : ''}" data-route="${item.id}">
+              <span class="nav-icon-box"><i data-lucide="${item.icon}"></i></span>
+              <span>${esc(item.label)}</span>
+              ${item.live ? '<span class="nav-live"></span>' : ''}
+              ${item.id === 'notifications' ? `<b id="navNotifBadge" class="${unreadCount ? '' : 'hidden'}">${unreadCount || ''}</b>` : ''}
+            </button>
+          `).join('')}
+        </nav>
+        <div class="sidebar-bottom">
+          <button type="button" class="language-toggle" id="toggleLangBtn">
+            <i data-lucide="globe"></i>
+            <span>${state.lang === 'en' ? 'اردو / EN' : 'EN / اردو'}</span>
+          </button>
+          <div style="display:flex;gap:6px">
+            <button type="button" class="icon-btn" id="toggleThemeBtn" title="Switch Theme">
+              <i data-lucide="${state.theme === 'dark' ? 'sun' : 'moon'}"></i>
+            </button>
+            <button type="button" class="icon-btn" id="logoutBtn" title="Log out">
+              <i data-lucide="log-out"></i>
+            </button>
+          </div>
+        </div>
+      </aside>
+    `;
+  }
+
+  function renderTopbar() {
+    return `
+      <header class="topbar">
+        <div class="search-wrap">
+          <i data-lucide="search"></i>
+          <input type="text" id="globalSearchInput" placeholder="Search people, posts, #tags…" value="${esc(state.search)}">
+          <button type="button" class="search-clear-btn ${state.search ? '' : 'hidden'}" id="clearGlobalSearchBtn" title="Clear search">✕</button>
+        </div>
+      </header>
+    `;
+  }
+
+  function renderHome() {
+    const u = state.user || { name: 'Friend', color: '#0E8A8C' };
+    const moods = ['All', 'Chill', 'Curious', 'Focus', 'Need Advice'];
+    return `
+      <div class="content-grid">
+        <div>
+          <div class="welcome-row">
+            <div>
+              <h1>Welcome back, <span>${esc(u.name.split(' ')[0])}</span></h1>
+              <p class="welcome-copy">Share thoughts, attach tracks, or join a synced Baithak listening room.</p>
+            </div>
+            <button type="button" class="btn btn-new-post" id="openComposerBtn"><i data-lucide="square-pen"></i><span>New Post</span></button>
+          </div>
+
+          <div class="stories-section">
+            <div class="stories-row">
+              <div class="story-item" id="addStoryTrigger">
+                <div class="story-ring story-add"><span class="init">+</span></div>
+                <span>Add Story</span>
+              </div>
+              ${state.stories.map(s => `
+                <div class="story-item" data-view-story="${esc(s.id)}">
+                  <div class="story-ring">
+                    <span class="init" style="background:${esc(s.userColor || '#0E8A8C')}">${esc((s.userName || 'S')[0])}</span>
+                    <b></b>
+                  </div>
+                  <span>${esc(s.userName)}</span>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+
+          <div class="quick-composer-card">
+            <div class="qc-top">
+              ${avatarHtml(u.name, u.color, 40)}
+              <button type="button" class="qc-input-trigger" id="qcTriggerBtn">What's on your mind? Share a verse, mood, or song…</button>
+            </div>
+            <div class="qc-bar">
+              <button type="button" class="qc-action" id="qcSpotifyBtn"><i data-lucide="music"></i><span>Attach Music</span></button>
+              <button type="button" class="qc-action" id="qcPhotoBtn"><i data-lucide="image"></i><span>Upload Photo</span></button>
+              <button type="button" class="qc-action qc-post" id="qcPostBtn"><i data-lucide="send"></i><span>Post</span></button>
+            </div>
+          </div>
+
+          <div class="mood-tabs">
+            ${moods.map(m => `
+              <button type="button" class="${state.mood === m ? 'selected' : ''}" data-mood="${esc(m)}">${esc(m)}</button>
+            `).join('')}
+          </div>
+
+          ${state.posts.length === 0 ? `<div class="rail-card"><p>No posts match this filter yet. Be the first to post!</p></div>` : ''}
+          ${state.posts.map(p => renderPostCard(p, u)).join('')}
+        </div>
+
+        <aside class="right-rail">
+          <div class="rail-card">
+            <div class="rail-card-head">
+              <div><p class="eyebrow">HAPPENING NOW</p><h2>Live Baithak Rooms</h2></div>
+              <button type="button" class="small-link" data-route="rooms">All</button>
+            </div>
+            ${state.rooms.map(r => `
+              <div class="live-room">
+                <div class="room-icon">🎙️</div>
+                <div class="room-info">
+                  <strong>${esc(r.title)}</strong>
+                  <span><i class="live-dot"></i>${(r.participants || []).length} listening • ${esc(r.hostName)}</span>
+                </div>
+                <button type="button" class="join-button" data-join-room="${esc(r.id)}">Join</button>
+              </div>
+            `).join('')}
+            <button type="button" class="start-room" id="openCreateRoomBtn">+ Start a Baithak Room</button>
+          </div>
+
+          <div class="rail-card">
+            <div class="rail-card-head">
+              <div><p class="eyebrow">COMMUNITIES</p><h2>Your Circles</h2></div>
+              <button type="button" class="small-link" data-route="circles">Explore</button>
+            </div>
+            ${state.circles.map(c => {
+              const joined = (c.members || []).includes(u.id);
+              return `
+                <div class="circle-row">
+                  <div class="circle-icon">${esc(c.icon || '✨')}</div>
+                  <div class="grow">
+                    <strong>${esc(c.name)}</strong>
+                    <span>${(c.members || []).length} members</span>
+                  </div>
+                  <button type="button" class="join-button" data-toggle-circle="${esc(c.id)}">${joined ? 'Joined' : 'Join'}</button>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </aside>
+      </div>
+    `;
+  }
+
+  function renderSearch() {
+    const u = state.user || {};
+    const { users, posts, circles } = state.searchResults;
+    return `
+      <div class="content-grid single">
+        <div class="welcome-row">
+          <div>
+            <h1>Search: <span>${esc(state.search)}</span></h1>
+          </div>
+        </div>
+
+        ${state.searchLoading ? `<div class="rail-card"><p style="margin:0;color:var(--muted)">Searching people, posts, and circles…</p></div>` : `
+          <div class="rail-card">
+            <h2 style="margin-bottom:12px">People (${users.length})</h2>
+            ${users.length === 0 ? `<p style="margin:0;color:var(--muted);font-size:13px">No matching people found.</p>` : `
+              <div style="display:flex;flex-direction:column;gap:10px">
+                ${users.map(person => `
+                  <button type="button" class="user-result-card" data-view-user="${esc(person.id)}" style="width:100%;text-align:left">
+                    ${avatarHtml(person.name, person.color, 40)}
+                    <div style="flex:1;min-width:0">
+                      <strong style="display:flex;align-items:center;gap:6px;font-size:14px">${esc(person.name)} ${person.verified ? '<span style="color:var(--teal);font-size:12px">✔</span>' : ''}</strong>
+                      <span style="display:block;font-size:12px;color:var(--muted)">${esc(person.handle)}${person.bio ? ' • ' + esc(person.bio) : ''}</span>
+                    </div>
+                    <span class="small-link">View Profile</span>
+                  </button>
+                `).join('')}
+              </div>
+            `}
+          </div>
+
+          ${circles.length ? `
+            <div class="rail-card">
+              <h2 style="margin-bottom:10px">Circles (${circles.length})</h2>
+              ${circles.map(c => {
+                const joined = (c.members || []).includes(u.id);
+                return `
+                  <div class="circle-row">
+                    <div class="circle-icon">${esc(c.icon || '✨')}</div>
+                    <div class="grow">
+                      <strong>${esc(c.name)}</strong>
+                      <span>${(c.members || []).length} members • ${esc(c.description)}</span>
+                    </div>
+                    <button type="button" class="join-button" data-toggle-circle="${esc(c.id)}">${joined ? 'Joined' : 'Join'}</button>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          ` : ''}
+
+          <div>
+            <h2 style="margin:0 0 12px;font-family:'Playfair Display',serif">Posts (${posts.length})</h2>
+            ${posts.length === 0 ? `<div class="rail-card"><p style="margin:0;color:var(--muted);font-size:13px">No matching posts found.</p></div>` : posts.map(p => renderPostCard(p, u)).join('')}
+          </div>
+        `}
+      </div>
+    `;
+  }
+
+  function renderUserProfile() {
+    const u = state.user || {};
+    if (state.viewingProfileLoading || !state.viewingProfile) {
+      return `
+        <div class="content-grid single">
+          <div class="rail-card"><p style="margin:0;color:var(--muted)">Loading profile…</p></div>
+        </div>
+      `;
+    }
+    const pUser = state.viewingProfile;
+    const posts = state.viewingProfilePosts || [];
+    const followersCount = (pUser.followers || []).length;
+    const followingCount = (pUser.following || []).length;
+    return `
+      <div class="content-grid single">
+        <div class="rail-card">
+          <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap">
+            <div style="display:flex;align-items:center;gap:16px">
+              ${avatarHtml(pUser.name, pUser.color, 72)}
+              <div>
+                <h2 style="margin:0;display:flex;align-items:center;gap:8px">${esc(pUser.name)} ${pUser.verified ? '<span style="color:var(--teal);font-size:15px">✔</span>' : ''}</h2>
+                <div style="color:var(--muted);font-size:13px">${esc(pUser.handle)}</div>
+                <div class="profile-stats">
+                  <span><b>${posts.length}</b> Posts</span>
+                  <span><b>${followersCount}</b> Followers</span>
+                  <span><b>${followingCount}</b> Following</span>
+                </div>
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center">
+              <button type="button" class="btn btn-sm ${state.viewingProfileFollowing ? 'btn-outline' : 'btn-teal'}" data-toggle-follow="${esc(pUser.id)}">
+                ${state.viewingProfileFollowing ? 'Following ✓' : 'Follow'}
+              </button>
+              <button type="button" class="btn btn-sm btn-outline" data-message-user="${esc(pUser.id)}">
+                <i data-lucide="send"></i><span>Message</span>
+              </button>
+            </div>
+          </div>
+          ${pUser.bio ? `<p style="margin:16px 0 0;font-size:14px;line-height:1.55">${esc(pUser.bio)}</p>` : ''}
+        </div>
+
+        <div>
+          <h2 style="margin:0 0 12px;font-family:'Playfair Display',serif">Posts by ${esc(pUser.name.split(' ')[0])}</h2>
+          ${posts.length === 0 ? `<div class="rail-card"><p style="margin:0;color:var(--muted)">No public posts yet.</p></div>` : posts.map(p => renderPostCard(p, u)).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderRoomHeaderHtml(room, canControl, roomPlaying) {
+    const perm = room ? (room.musicPermission || 'everyone') : 'everyone';
+    const permLabels = { host_only: 'Only Admin', moderators: 'Moderators', everyone: 'Everyone' };
+    return `
+      <div>
+        <span style="color:var(--teal);font-weight:800;font-size:11px">● SYNCED FULL-SONG PARTY • ${esc(permLabels[perm] || 'Everyone')}</span>
+        <h2 style="margin:4px 0 0;font-family:'Playfair Display',serif">${esc(room.title)}</h2>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        ${state.spotifyAuth.connected
+          ? `<span class="tier-badge ${state.spotifyAuth.isPremium ? 'premium' : 'free'}">${state.spotifyAuth.isPremium ? 'Spotify Premium ✓' : 'Spotify Free (YouTube)'}</span>`
+          : `<button type="button" class="spotify-connect-btn" id="connectSpotifyBtn">Connect Spotify</button>`
+        }
+        ${state.autoplayBlocked && roomPlaying ? `
+          <button type="button" class="sync-tap-btn" id="tapToSyncAudioBtn">🔊 Tap to Sync & Listen</button>
+        ` : ''}
+        ${canControl ? `
+          ${room.nowPlaying ? `
+            <button type="button" class="btn btn-sm btn-outline" id="roomSyncToggleBtn">
+              ${roomPlaying ? '⏸ Pause for All' : '▶ Play for All'}
+            </button>
+          ` : ''}
+          <button type="button" class="btn btn-sm btn-teal" id="roomQueueSpotifyBtn">+ Queue Song</button>
+        ` : `
+          <span class="mood-chip">Admin controls music — request songs in chat</span>
+        `}
+      </div>
+    `;
+  }
+
+  function renderRoomPartyBarHtml(room, isHost) {
+    if (!isHost) return '';
+    const u = state.user || {};
+    const perm = room.musicPermission || 'everyone';
+    const mods = room.moderators || [];
+    const otherUsers = state.users.filter(x => x.id !== u.id);
+    return `
+      <div class="room-party-bar">
+        <div style="font-size:12px;font-weight:800;color:var(--ink)">Admin Music Controls</div>
+        <div class="perm-pills">
+          <button type="button" class="perm-pill ${perm === 'host_only' ? 'active' : ''}" data-room-perm="host_only">Only Me (Admin)</button>
+          <button type="button" class="perm-pill ${perm === 'moderators' ? 'active' : ''}" data-room-perm="moderators">Selected Moderators</button>
+          <button type="button" class="perm-pill ${perm === 'everyone' ? 'active' : ''}" data-room-perm="everyone">Everyone (Public)</button>
+        </div>
+        ${perm === 'moderators' ? `
+          <div style="margin-top:10px">
+            <div style="font-size:11px;font-weight:700;color:var(--muted);margin-bottom:6px">Select who can change songs:</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              ${otherUsers.map(member => {
+                const isMod = mods.includes(member.id);
+                return `<button type="button" class="mod-chip ${isMod ? 'active' : ''}" data-toggle-room-mod="${esc(member.id)}">${esc(member.name)} ${isMod ? '✓' : '+'}</button>`;
+              }).join('')}
+            </div>
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }
+
+  function renderRoomChatHtml(room) {
+    return (room.messages || []).map(m => `
+      <div class="room-msg">
+        <div class="bubble">
+          ${m.userId ? `<button type="button" class="author-link" data-view-user="${esc(m.userId)}"><strong>${esc(m.userName)}</strong></button>` : `<strong>${esc(m.userName)}</strong>`}
+          <span style="font-size:10px;color:var(--muted)">${esc(m.time)}</span>
+          <div>${esc(m.text)}</div>
+        </div>
+      </div>
+    `).join('');
+  }
+
+  function renderRoomParticipantsHtml(activeRoomId) {
+    return `
+      <h3 style="margin-top:0;font-size:14px">All Live Rooms</h3>
+      ${state.rooms.map(r => `
+        <div style="padding:8px 0;border-bottom:1px solid var(--line);cursor:pointer;${r.id === activeRoomId ? 'color:var(--teal)' : ''}" data-join-room="${esc(r.id)}">
+          <strong style="font-size:13px">${esc(r.title)}</strong>
+          <div style="font-size:11px;color:var(--muted)">Host: ${esc(r.hostName)} • ${(r.participants || []).length} here</div>
+        </div>
+      `).join('')}
+    `;
+  }
+
+  function renderRooms() {
+    const u = state.user || {};
+    const room = state.rooms.find(r => r.id === state.activeRoomId) || state.rooms[0];
+    const isHost = room && room.hostId === u.id;
+    const perm = room ? (room.musicPermission || 'everyone') : 'everyone';
+    const mods = room ? (room.moderators || []) : [];
+    const canControl = room ? (isHost || perm === 'everyone' || (perm === 'moderators' && mods.includes(u.id))) : false;
+    const pb = room && room.playback ? room.playback : null;
+    const roomPlaying = pb ? !!pb.isPlaying : false;
+
+    lastRoomSignature = getRoomSignature(room, { isHost, canControlMusic: canControl });
+    lastRoomMessagesSig = room ? (room.messages || []).map(m => m.id).join(',') : '';
+
+    return `
+      <div class="content-grid single">
+        <div class="welcome-row">
+          <div>
+            <h1>Baithak Rooms</h1>
+          </div>
+          <button type="button" class="btn btn-teal" id="openCreateRoomBtn">+ New Room</button>
+        </div>
+        ${room ? `
+          <div class="room-view">
+            <div class="room-stage">
+              <div id="roomHeaderWrap" style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:12px;gap:10px;flex-wrap:wrap">
+                ${renderRoomHeaderHtml(room, canControl, roomPlaying)}
+              </div>
+
+              <div id="roomNowPlayingWrap">
+                ${room.nowPlaying ? renderTrackCard(room.nowPlaying, true) : `<div style="padding:10px 14px;border-radius:12px;background:var(--cream);font-size:12.5px;color:var(--muted);margin-bottom:12px">No track playing yet.${canControl ? ' Queue a song above to start the synced party!' : ''}</div>`}
+              </div>
+
+              <div id="roomPartyBarWrap">${renderRoomPartyBarHtml(room, isHost)}</div>
+
+              <div class="room-chat-log" id="roomChatLog">
+                ${renderRoomChatHtml(room)}
+              </div>
+              <form class="comment-input-row" id="roomChatForm">
+                <input type="text" id="roomChatInput" placeholder="${canControl ? 'Say something in the room…' : 'Chat or request a song from the admin…'}" required>
+                <button class="btn btn-sm btn-teal" type="submit">Send</button>
+              </form>
+            </div>
+            <div class="room-participants" id="roomParticipantsWrap">
+              ${renderRoomParticipantsHtml(room.id)}
+            </div>
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }
+
+  function updateRoomViewInPlace() {
+    const room = state.rooms.find(r => r.id === state.activeRoomId) || state.rooms[0];
+    if (!room) return;
+    const u = state.user || {};
+    const isHost = room.hostId === u.id;
+    const perm = room.musicPermission || 'everyone';
+    const mods = room.moderators || [];
+    const canControl = isHost || perm === 'everyone' || (perm === 'moderators' && mods.includes(u.id));
+    const pb = room.playback || null;
+    const roomPlaying = pb ? !!pb.isPlaying : false;
+
+    const newSig = getRoomSignature(room, { isHost, canControlMusic: canControl });
+    const newMsgSig = (room.messages || []).map(m => m.id).join(',');
+
+    if (newSig === lastRoomSignature) {
+      return;
+    }
+
+    const headerEl = document.getElementById('roomHeaderWrap');
+    const npEl = document.getElementById('roomNowPlayingWrap');
+    const partyEl = document.getElementById('roomPartyBarWrap');
+    const chatEl = document.getElementById('roomChatLog');
+    const partEl = document.getElementById('roomParticipantsWrap');
+
+    if (!headerEl || !chatEl) {
+      render();
+      return;
+    }
+
+    // Check if ONLY messages changed so we don't needlessly touch header/player buttons
+    const prevObj = lastRoomSignature ? JSON.parse(lastRoomSignature) : {};
+    const curObj = JSON.parse(newSig);
+    const metaChanged =
+      prevObj.id !== curObj.id ||
+      prevObj.title !== curObj.title ||
+      prevObj.perm !== curObj.perm ||
+      JSON.stringify(prevObj.mods) !== JSON.stringify(curObj.mods) ||
+      prevObj.trackId !== curObj.trackId ||
+      prevObj.playing !== curObj.playing ||
+      prevObj.host !== curObj.host ||
+      prevObj.ctrl !== curObj.ctrl ||
+      prevObj.sp !== curObj.sp;
+
+    if (metaChanged) {
+      headerEl.innerHTML = renderRoomHeaderHtml(room, canControl, roomPlaying);
+      if (npEl) {
+        npEl.innerHTML = room.nowPlaying
+          ? renderTrackCard(room.nowPlaying, true)
+          : `<div style="padding:10px 14px;border-radius:12px;background:var(--cream);font-size:12.5px;color:var(--muted);margin-bottom:12px">No track playing yet.${canControl ? ' Queue a song above to start the synced party!' : ''}</div>`;
+      }
+      if (partyEl) partyEl.innerHTML = renderRoomPartyBarHtml(room, isHost);
+    }
+
+    if (newMsgSig !== lastRoomMessagesSig) {
+      chatEl.innerHTML = renderRoomChatHtml(room);
+      chatEl.scrollTop = chatEl.scrollHeight;
+      lastRoomMessagesSig = newMsgSig;
+    }
+
+    if (partEl && (prevObj.parts !== curObj.parts || JSON.stringify(prevObj.rooms) !== JSON.stringify(curObj.rooms))) {
+      partEl.innerHTML = renderRoomParticipantsHtml(room.id);
+    }
+
+    lastRoomSignature = newSig;
+  }
+
+  function renderDmHeaderHtml(activePeer) {
+    return `
+      ${activePeer ? `
+        <button type="button" class="author-link" data-view-user="${esc(activePeer.id)}" title="View profile">
+          ${avatarHtml(activePeer.name, activePeer.color, 32)}
+          <strong>${esc(activePeer.name)}</strong>
+        </button>
+      ` : '<strong>Chat</strong>'}
+    `;
+  }
+
+  function renderDmChatLogHtml() {
+    if (!state.dmMessages.length) {
+      return `<div style="color:var(--muted);font-size:12.5px;text-align:center;margin:auto">No messages yet. Say salam!</div>`;
+    }
+    return state.dmMessages.map(m => `
+      <div class="chat-msg ${m.fromId === state.user.id ? 'mine' : ''}">
+        <div>${esc(m.text)}</div>
+        <div style="font-size:10px;opacity:.7;margin-top:4px">${esc(m.time)}</div>
+      </div>
+    `).join('');
+  }
+
+  function renderMessages() {
+    const peers = state.users.filter(u => u.id !== (state.user && state.user.id));
+    const activePeer = peers.find(p => p.id === state.activePeerId) || peers[0];
+    if (activePeer) state.activePeerId = activePeer.id;
+    lastDmSignature = (state.activePeerId || '') + '|' + state.dmMessages.map(m => m.id).join(',');
+
+    return `
+      <div class="content-grid single">
+        <div class="messages-layout">
+          <div class="thread-list" id="dmThreadList">
+            <div style="padding:16px;font-weight:800;border-bottom:1px solid var(--line)">Direct Messages</div>
+            ${peers.map(p => `
+              <button type="button" class="thread-row ${activePeer && activePeer.id === p.id ? 'active' : ''}" data-select-peer="${esc(p.id)}">
+                ${avatarHtml(p.name, p.color, 40)}
+                <div>
+                  <strong style="font-size:13px">${esc(p.name)}</strong>
+                  <span style="font-size:11px;color:var(--muted)">${esc(p.handle)}</span>
+                </div>
+              </button>
+            `).join('')}
+          </div>
+          <div class="chat-panel">
+            <div id="dmChatHeader" style="padding:14px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px;justify-content:space-between">
+              ${renderDmHeaderHtml(activePeer)}
+            </div>
+            <div class="chat-log" id="dmChatLog">
+              ${renderDmChatLogHtml()}
+            </div>
+            <form class="chat-compose" id="dmForm">
+              <input type="text" id="dmInput" placeholder="Write a direct message…" required>
+              <button class="btn btn-sm btn-teal" type="submit">Send</button>
+            </form>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function updateMessagesViewInPlace() {
+    const peers = state.users.filter(u => u.id !== (state.user && state.user.id));
+    const activePeer = peers.find(p => p.id === state.activePeerId) || peers[0];
+    document.querySelectorAll('#dmThreadList .thread-row').forEach(btn => {
+      btn.classList.toggle('active', btn.getAttribute('data-select-peer') === (activePeer && activePeer.id));
+    });
+    const header = document.getElementById('dmChatHeader');
+    if (header) header.innerHTML = renderDmHeaderHtml(activePeer);
+    const log = document.getElementById('dmChatLog');
+    if (log) {
+      log.innerHTML = renderDmChatLogHtml();
+      log.scrollTop = log.scrollHeight;
+    }
+  }
+
+  function renderCircles() {
+    const u = state.user || {};
+    return `
+      <div class="content-grid single">
+        <div class="welcome-row">
+          <div>
+            <h1>Baithak Circles</h1>
+          </div>
+        </div>
+        <div class="circles-grid">
+          ${state.circles.map(c => {
+            const joined = (c.members || []).includes(u.id);
+            return `
+              <div class="rail-card circle-card">
+                <div style="font-size:28px;margin-bottom:8px">${esc(c.icon)}</div>
+                <h3 style="margin:0 0 6px">${esc(c.name)}</h3>
+                <p class="circle-card-desc">${esc(c.description)}</p>
+                <div class="circle-card-actions">
+                  <button type="button" class="btn btn-sm ${joined ? 'btn-outline' : 'btn-teal'}" data-toggle-circle="${esc(c.id)}">
+                    ${joined ? 'Joined ✓' : 'Join Circle'}
+                  </button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderNotifications() {
+    return `
+      <div class="content-grid single">
+        <div class="rail-card">
+          <div class="rail-card-head">
+            <h2>Notifications</h2>
+            <button type="button" class="small-link" id="markReadBtn">Mark all read</button>
+          </div>
+          ${state.notifications.map(n => `
+            <div style="padding:12px 0;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:12px">
+              <span style="${n.unread ? 'font-weight:700' : ''}">${n.unread ? '<span style="color:var(--saffron);margin-right:6px">●</span>' : ''}${esc(n.text)}</span>
+              <small style="color:var(--muted);white-space:nowrap">${esc(n.time)}</small>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderProfile() {
+    const u = state.user || {};
+    const paletteColors = ['#0E8A8C', '#F2A93B', '#137A63', '#266D8A', '#D98A1E'];
+    const currentColor = u.color || '#0E8A8C';
+    const myPosts = state.posts.filter(p => p.isMine || p.authorId === u.id);
+    return `
+      <div class="content-grid single">
+        <div class="rail-card">
+          <div class="rail-card-head" style="margin-bottom:14px">
+            <h2>Profile & Settings</h2>
+          </div>
+          <div style="display:flex;align-items:center;gap:16px;margin-bottom:18px">
+            ${avatarHtml(u.name, currentColor, 72)}
+            <div>
+              <h3 style="margin:0">${esc(u.name)}</h3>
+              <div style="color:var(--muted);font-size:13px">${esc(u.handle)} • ${esc(u.email)}</div>
+              <div class="profile-stats">
+                <span><b>${myPosts.length}</b> Posts</span>
+                <span><b>${(u.followers || []).length}</b> Followers</span>
+                <span><b>${(u.following || []).length}</b> Following</span>
+              </div>
+            </div>
+          </div>
+          <form id="profileForm">
+            <div class="field"><label>Display Name</label><input type="text" name="name" value="${esc(u.name)}" required></div>
+            <div class="field"><label>Bio</label><textarea name="bio" rows="3">${esc(u.bio || '')}</textarea></div>
+            <div class="field">
+              <label>Accent Color</label>
+              <div class="color-swatches">
+                ${paletteColors.map(c => `
+                  <button type="button" class="color-swatch ${currentColor.toLowerCase() === c.toLowerCase() ? 'active' : ''}" data-pick-color="${c}" style="background:${c}"></button>
+                `).join('')}
+              </div>
+              <input type="hidden" name="color" id="profileColorInput" value="${esc(currentColor)}">
+            </div>
+            <button class="btn btn-teal" type="submit">Save Profile</button>
+          </form>
+        </div>
+
+        <div class="rail-card">
+          <h2 style="margin-bottom:6px">Preferences</h2>
+          <div class="settings-row">
+            <div><strong style="display:block;font-size:14px">Appearance</strong></div>
+            <button type="button" class="btn btn-sm btn-outline" id="settingsThemeBtn">
+              <i data-lucide="${state.theme === 'dark' ? 'sun' : 'moon'}"></i>
+              <span>${state.theme === 'dark' ? 'Light Mode' : 'Dark Mode'}</span>
+            </button>
+          </div>
+          <div class="settings-row">
+            <div><strong style="display:block;font-size:14px">Language</strong></div>
+            <button type="button" class="btn btn-sm btn-outline" id="settingsLangBtn">
+              <i data-lucide="globe"></i>
+              <span>${state.lang === 'en' ? 'اردو' : 'English'}</span>
+            </button>
+          </div>
+          <div class="settings-row">
+            <div>
+              <strong style="display:block;font-size:14px">Spotify Account</strong>
+              ${state.spotifyAuth.connected ? `
+                <span class="tier-badge ${state.spotifyAuth.isPremium ? 'premium' : 'free'}" style="margin-top:4px">
+                  ${esc(state.spotifyAuth.displayName || 'Connected')} • ${state.spotifyAuth.isPremium ? 'Premium (Full Spotify SDK)' : 'Free (YouTube Playback)'}
+                </span>
+              ` : `
+                <span style="font-size:11.5px;color:var(--muted);display:block;margin-top:2px">Link Spotify to unlock Premium full-track SDK playback</span>
+              `}
+            </div>
+            <div style="display:flex;gap:8px;align-items:center">
+              ${state.spotifyAuth.connected ? `
+                <button type="button" class="btn btn-sm btn-outline" id="connectSpotifyBtn">Switch</button>
+                <button type="button" class="btn btn-sm btn-danger-outline" id="disconnectSpotifyBtn">Disconnect</button>
+              ` : `
+                <button type="button" class="spotify-connect-btn" id="connectSpotifyBtn">Connect Spotify</button>
+              `}
+            </div>
+          </div>
+          <div class="settings-row">
+            <div><strong style="display:block;font-size:14px">Account</strong></div>
+            <button type="button" class="btn btn-sm btn-danger-outline" id="settingsLogoutBtn">
+              <i data-lucide="log-out"></i>
+              <span>Log out</span>
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <h2 style="margin:0 0 12px;font-family:'Playfair Display',serif">Your Posts</h2>
+          ${myPosts.length === 0 ? `<div class="rail-card"><p style="margin:0;color:var(--muted)">You haven't posted yet.</p></div>` : myPosts.map(p => renderPostCard(p, u)).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  function updateClipUiFromSelectedTrack() {
+    const t = state.selectedTrack;
+    if (!t) return;
+    const maxDur = getTrackDurationSec(t);
+    const startSec = Math.max(0, Math.min(maxDur - 3, Number(t.startSec ?? 0)));
+    const endSec = Math.max(startSec + 3, Math.min(maxDur, Number(t.endSec ?? Math.min(30, maxDur))));
+    t.startSec = startSec;
+    t.endSec = endSec;
+
+    const rangeEl = document.getElementById('clipRangeLabel');
+    const startLabel = document.getElementById('clipStartLabel');
+    const endLabel = document.getElementById('clipEndLabel');
+    const fillEl = document.getElementById('clipTimelineFill');
+    const startInput = document.getElementById('clipStartInput');
+    const endInput = document.getElementById('clipEndInput');
+    const fullBtn = document.querySelector('[data-clip-preset="full"]');
+
+    if (rangeEl) rangeEl.textContent = `${formatSec(startSec)} – ${formatSec(endSec)} (${endSec - startSec}s)`;
+    if (startLabel) startLabel.textContent = formatSec(startSec);
+    if (endLabel) endLabel.textContent = formatSec(endSec);
+    if (fullBtn) fullBtn.textContent = `Full (${formatSec(maxDur)})`;
+    if (startInput) {
+      startInput.max = String(Math.max(0, maxDur - 3));
+      startInput.value = String(startSec);
+    }
+    if (endInput) {
+      endInput.max = String(maxDur);
+      endInput.value = String(endSec);
+    }
+    if (fillEl && maxDur > 0) {
+      fillEl.style.left = ((startSec / maxDur) * 100) + '%';
+      fillEl.style.width = Math.max(2, ((endSec - startSec) / maxDur) * 100) + '%';
+    }
+  }
+
+  function renderSpotifyModalParts() {
+    const previewEl = document.getElementById('selectedTrackPreview');
+    const listEl = document.getElementById('spotifyResultsList');
+    const isRoomQueue = state.modal === 'room_spotify';
+
+    if (previewEl) {
+      if (!state.selectedTrack) {
+        previewEl.innerHTML = '';
+      } else {
+        const t = state.selectedTrack;
+        const maxDur = getTrackDurationSec(t);
+        const startSec = Math.max(0, Math.min(maxDur - 3, Number(t.startSec ?? 0)));
+        const endSec = Math.max(startSec + 3, Math.min(maxDur, Number(t.endSec ?? Math.min(30, maxDur))));
+        t.startSec = startSec;
+        t.endSec = endSec;
+        const activeSrc = t.source || (state.spotifyAuth.isPremium ? 'spotify' : 'youtube');
+        t.source = activeSrc;
+
+        previewEl.innerHTML = `
+          <div style="margin-bottom:12px">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+              <span style="font-size:11px;font-weight:700;color:var(--spotify)">SELECTED TRACK</span>
+              <button type="button" id="clearSelectedTrackBtn" style="font-size:11px;font-weight:700;color:var(--muted)">Remove</button>
+            </div>
+            ${renderTrackCard(t, isRoomQueue)}
+            <div class="source-switcher">
+              <div>
+                <div style="font-size:11.5px;font-weight:800">Playback Source</div>
+                <div style="font-size:10.5px;color:var(--muted)">
+                  ${state.spotifyAuth.isPremium
+                    ? 'Spotify Premium linked — choose Spotify or YouTube'
+                    : 'Free/Guest users play via YouTube (link Premium for Spotify SDK)'}
+                </div>
+              </div>
+              <div class="source-pills">
+                <button type="button" class="source-pill ${activeSrc === 'spotify' ? 'active-spotify' : ''} ${!state.spotifyAuth.isPremium ? 'locked' : ''}" data-pick-source="spotify">
+                  Spotify ${state.spotifyAuth.isPremium ? '✓' : '🔒'}
+                </button>
+                <button type="button" class="source-pill ${activeSrc === 'youtube' ? 'active' : ''}" data-pick-source="youtube">
+                  YouTube
+                </button>
+              </div>
+            </div>
+            ${!isRoomQueue ? `
+              <div class="clip-selector-box">
+                <div class="clip-selector-head">
+                  <span style="font-size:12px;font-weight:800">Select Song Clip</span>
+                  <span class="clip-badge" id="clipRangeLabel">${formatSec(startSec)} – ${formatSec(endSec)} (${endSec - startSec}s)</span>
+                </div>
+                <div class="clip-timeline-bar">
+                  <div class="clip-timeline-fill" id="clipTimelineFill" style="left:${(startSec / maxDur) * 100}%;width:${Math.max(2, ((endSec - startSec) / maxDur) * 100)}%"></div>
+                </div>
+                <div class="clip-sliders">
+                  <div class="clip-slider-col">
+                    <label><span>Start Time</span><strong id="clipStartLabel">${formatSec(startSec)}</strong></label>
+                    <input type="range" id="clipStartInput" min="0" max="${Math.max(0, maxDur - 3)}" step="1" value="${startSec}">
+                  </div>
+                  <div class="clip-slider-col">
+                    <label><span>End Time</span><strong id="clipEndLabel">${formatSec(endSec)}</strong></label>
+                    <input type="range" id="clipEndInput" min="3" max="${maxDur}" step="1" value="${endSec}">
+                  </div>
+                </div>
+                <div style="display:flex;gap:6px;align-items:center;justify-content:space-between;margin-top:8px;flex-wrap:wrap">
+                  <div style="display:flex;gap:6px;flex-wrap:wrap">
+                    <button type="button" class="small-link" data-clip-preset="15">15s</button>
+                    <button type="button" class="small-link" data-clip-preset="30">30s</button>
+                    <button type="button" class="small-link" data-clip-preset="full">Full (${formatSec(maxDur)})</button>
+                  </div>
+                  <button type="button" class="btn btn-sm btn-teal" id="previewSelectedClipBtn">▶ Preview Clip</button>
+                </div>
+              </div>
+            ` : `
+              <div style="font-size:11.5px;color:var(--teal);font-weight:700;padding:4px 2px">
+                Complete song (${formatSec(maxDur)}) will play synced for everyone in the room.
+              </div>
+            `}
+          </div>
+        `;
+      }
+    }
+
+    if (listEl) {
+      if (state.spotifyLoading) {
+        listEl.innerHTML = `<div style="padding:14px;text-align:center;font-size:12.5px;color:var(--muted)">Searching music catalog…</div>`;
+      } else if (state.spotifyError) {
+        listEl.innerHTML = `<div style="padding:14px;text-align:center;font-size:12.5px;color:var(--muted)">${esc(state.spotifyError)}</div>`;
+      } else if (state.spotifyResults.length === 0) {
+        listEl.innerHTML = `<div style="padding:12px;text-align:center;font-size:12px;color:var(--muted)">Type a song or artist above to search.</div>`;
+      } else {
+        listEl.innerHTML = state.spotifyResults.map((t, idx) => {
+          const isSelected = state.selectedTrack && state.selectedTrack.id === t.id;
+          const art = safeUrl(t.albumArt);
+          const durStr = t.durationMs > 0 ? ' • ' + formatSec(t.durationMs / 1000) : '';
+          return `
+            <div class="spotify-track-row ${isSelected ? 'selected' : ''}" data-pick-track="${idx}">
+              ${art ? `<img src="${esc(art)}" style="width:38px;height:38px;border-radius:8px;flex:0 0 auto;object-fit:cover">` : `<div style="width:38px;height:38px;border-radius:8px;background:var(--spotify-soft);display:grid;place-items:center;flex:0 0 auto">🎵</div>`}
+              <div style="flex:1;min-width:0">
+                <strong style="display:block;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(t.title)}</strong>
+                <span style="font-size:11px;color:var(--muted);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(t.artist)}${esc(durStr)}</span>
+              </div>
+              <button class="btn btn-sm ${isSelected ? 'btn-teal' : 'btn-outline'}" type="button" data-pick-track="${idx}">${isSelected ? 'Selected ✓' : 'Select'}</button>
+            </div>
+          `;
+        }).join('');
+      }
+    }
+  }
+
+  function renderModal() {
+    let wrap = document.getElementById('modalMount');
+    if (!wrap) {
+      wrap = document.createElement('div');
+      wrap.id = 'modalMount';
+      document.body.appendChild(wrap);
+    }
+    const isOpen = !!state.modal;
+    document.documentElement.classList.toggle('modal-open', isOpen);
+    document.body.classList.toggle('modal-open', isOpen);
+    if (!isOpen) {
+      wrap.innerHTML = '';
+      return;
+    }
+
+    if (state.modal === 'composer' || state.modal === 'spotify' || state.modal === 'room_spotify') {
+      const isRoomQueue = state.modal === 'room_spotify';
+      wrap.innerHTML = `
+        <div class="modal-backdrop" id="closeModalBackdrop">
+          <div class="modal">
+            <div class="modal-head">
+              <h2>${isRoomQueue ? 'Play Full Song in Room Party' : 'Create a Baithak Post'}</h2>
+              <button type="button" class="icon-btn" id="closeModalBtn" title="Close">✕</button>
+            </div>
+            ${!isRoomQueue ? `
+              <div class="field">
+                <textarea id="postTextInput" rows="4" placeholder="Write your thought, poetry, or update… #baithak"></textarea>
+              </div>
+              <div style="display:flex;gap:10px;margin-bottom:10px;align-items:center;flex-wrap:wrap">
+                <select id="postMoodSelect" style="background:var(--cream);border:1px solid var(--line);border-radius:10px;padding:8px 12px">
+                  <option value="Chill">Chill</option>
+                  <option value="Curious">Curious</option>
+                  <option value="Focus">Focus</option>
+                  <option value="Need Advice">Need Advice</option>
+                </select>
+                <label class="btn btn-sm btn-outline" style="cursor:pointer" id="postPhotoLabel">
+                  📷 Photo <input type="file" id="postImageFile" accept="image/*" class="hidden">
+                </label>
+              </div>
+              <div id="selectedPhotoWrap"></div>
+            ` : ''}
+
+            <div class="field">
+              <label>🎵 Search Music Catalog</label>
+              <div style="display:flex;gap:8px">
+                <input type="text" id="spotifyQueryInput" value="${esc(state.spotifyQuery)}" placeholder="Search song or artist (e.g., Taimour Baig, Kaifi Khalil)…">
+                <button class="btn btn-sm btn-spotify" type="button" id="runSpotifySearchBtn">Search</button>
+              </div>
+            </div>
+
+            <div id="selectedTrackPreview"></div>
+            <div id="spotifyResultsList" style="max-height:220px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;margin-bottom:14px"></div>
+
+            ${!isRoomQueue ? `
+              <button type="button" class="btn btn-teal" style="width:100%" id="submitPostBtn">Publish to Baithak</button>
+            ` : `
+              <button type="button" class="btn btn-teal" style="width:100%" id="submitRoomTrackBtn">Play Full Song Synced in Room</button>
+            `}
+          </div>
+        </div>
+      `;
+      renderSpotifyModalParts();
+    } else if (state.modal === 'create_room') {
+      wrap.innerHTML = `
+        <div class="modal-backdrop" id="closeModalBackdrop">
+          <div class="modal">
+            <div class="modal-head">
+              <h2>Start a Live Baithak Room</h2>
+              <button type="button" class="icon-btn" id="closeModalBtn" title="Close">✕</button>
+            </div>
+            <form id="createRoomForm">
+              <div class="field"><label>Room Title</label><input type="text" name="title" placeholder="e.g., Late Night Ghazals & Chai" required></div>
+              <div class="field"><label>Topic</label><input type="text" name="topic" placeholder="Music, Poetry, Tech…"></div>
+              <div class="field">
+                <label>Who can change songs?</label>
+                <select name="musicPermission">
+                  <option value="host_only">Only Me (Admin)</option>
+                  <option value="moderators">Selected Moderators</option>
+                  <option value="everyone">Everyone (Public)</option>
+                </select>
+              </div>
+              <button class="btn btn-teal" style="width:100%" type="submit">Go Live</button>
+            </form>
+          </div>
+        </div>
+      `;
+    } else if (state.modal === 'create_story') {
+      wrap.innerHTML = `
+        <div class="modal-backdrop" id="closeModalBackdrop">
+          <div class="modal">
+            <div class="modal-head">
+              <h2>Share a Story</h2>
+              <button type="button" class="icon-btn" id="closeModalBtn" title="Close">✕</button>
+            </div>
+            <form id="createStoryForm">
+              <div class="field"><label>Story Caption</label><input type="text" name="caption" placeholder="Write a quick update or verse…" required></div>
+              <button class="btn btn-teal" style="width:100%" type="submit">Share Story</button>
+            </form>
+          </div>
+        </div>
+      `;
+    } else if (state.modal === 'view_story') {
+      const idx = state.stories.findIndex(x => x.id === state.viewingStoryId);
+      const s = state.stories[idx] || state.stories[0];
+      if (!s) {
+        state.modal = null;
+        document.documentElement.classList.remove('modal-open');
+        document.body.classList.remove('modal-open');
+        wrap.innerHTML = '';
+        return;
+      }
+      wrap.innerHTML = `
+        <div class="modal-backdrop" id="closeModalBackdrop">
+          <div class="modal">
+            <div class="modal-head">
+              <div style="display:flex;align-items:center;gap:10px">
+                ${avatarHtml(s.userName, s.userColor || '#0E8A8C', 40)}
+                <div>
+                  <strong style="display:block;font-size:15px">${esc(s.userName)}</strong>
+                  <span style="font-size:11px;color:var(--muted)">Story</span>
+                </div>
+              </div>
+              <button type="button" class="icon-btn" id="closeModalBtn" title="Close">✕</button>
+            </div>
+            <div style="padding:28px 22px;border-radius:18px;background:linear-gradient(135deg, var(--teal-btn), #111A1B);color:#FAF6EE;font-size:17px;line-height:1.6;text-align:center;margin-bottom:14px">
+              ${s.image && safeUrl(s.image) ? `<img src="${esc(safeUrl(s.image))}" style="max-height:240px;border-radius:12px;margin-bottom:12px;display:block;margin-inline:auto">` : ''}
+              <div>${esc(s.caption)}</div>
+            </div>
+            <div style="display:flex;justify-content:space-between;gap:10px">
+              <button type="button" class="btn btn-sm btn-outline" id="prevStoryBtn" ${idx <= 0 ? 'disabled style="opacity:.45"' : ''}>← Previous</button>
+              <button type="button" class="btn btn-sm btn-teal" id="nextStoryBtn" ${idx >= state.stories.length - 1 ? 'disabled style="opacity:.45"' : ''}>Next →</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+    if (window.lucide) lucide.createIcons();
+  }
+
+  function updateGlobalPlayerButtons() {
+    const toggleBtn = document.getElementById('globalTogglePlayBtn');
+    if (toggleBtn) toggleBtn.textContent = state.isPlaying ? '⏸' : '▶';
+    const loopBtn = document.getElementById('globalLoopBtn');
+    if (loopBtn) loopBtn.style.color = state.loopAudio ? '#F2A93B' : '#98A9AA';
+    const tapWrap = document.getElementById('playerTapSyncWrap');
+    if (tapWrap) {
+      tapWrap.innerHTML = state.autoplayBlocked
+        ? `<button type="button" class="sync-tap-btn" id="tapToSyncAudioBtn" style="width:100%;justify-content:center">🔊 Tap to Enable Audio Playback</button>`
+        : '';
+    }
+    if (state.route === 'rooms') {
+      const headerEl = document.getElementById('roomHeaderWrap');
+      const room = state.rooms.find(r => r.id === state.activeRoomId);
+      if (headerEl && room) {
+        const u = state.user || {};
+        const isHost = room.hostId === u.id;
+        const perm = room.musicPermission || 'everyone';
+        const mods = room.moderators || [];
+        const canControl = isHost || perm === 'everyone' || (perm === 'moderators' && mods.includes(u.id));
+        const roomPlaying = room.playback ? !!room.playback.isPlaying : false;
+        headerEl.innerHTML = renderRoomHeaderHtml(room, canControl, roomPlaying);
+      }
+    }
+  }
+
+  function renderGlobalPlayer(forceRebuild = false) {
+    let el = document.getElementById('globalPlayerMount');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'globalPlayerMount';
+      document.body.appendChild(el);
+    }
+    if (!state.nowPlaying) {
+      if (currentPlayerTrackKey !== '') {
+        destroyYtPlayer();
+        stopProgressTicker();
+        el.innerHTML = '';
+        currentPlayerTrackKey = '';
+        activeEngine = '';
+      }
+      return;
+    }
+
+    const t = state.nowPlaying;
+    const isRoomTrack = !!state.nowPlayingRoomTitle;
+    const trackId = extractSpotifyTrackId(t);
+    const engineTag = activeEngine === 'spotify_sdk'
+      ? 'sdk:' + trackId
+      : (activeEngine === 'youtube' ? 'yt:' + (t.youtubeId || '') : (activeEngine === 'audio' ? 'au:' + (t.previewUrl || '') : 'sp:' + trackId));
+    const clipTag = (!isRoomTrack && t.startSec != null && t.endSec != null) ? `${t.startSec}-${t.endSec}` : 'full';
+    const trackKey = `${engineTag}|${state.nowPlayingRoomTitle || ''}|${clipTag}`;
+
+    // If YouTube player is already mounted, keep its container intact and just update header metadata!
+    if (!forceRebuild && trackKey === currentPlayerTrackKey && el.querySelector('.global-player')) {
+      updateGlobalPlayerButtons();
+      return;
+    }
+
+    if (activeEngine === 'youtube' && ytPlayer && el.querySelector('#ytPlayerMount')) {
+      currentPlayerTrackKey = trackKey;
+      const head = el.querySelector('.global-player-head');
+      const badge = el.querySelector('.player-sync-badge');
+      const art = safeUrl(t.albumArt);
+      if (badge) {
+        badge.textContent = isRoomTrack ? `● Full Song Synced in ${state.nowPlayingRoomTitle}` : `● Clip ${formatSec(t.startSec)} – ${formatSec(t.endSec)}`;
+        badge.style.display = (isRoomTrack || (!isRoomTrack && t.endSec > t.startSec)) ? 'inline-flex' : 'none';
+      }
+      if (head) {
+        const titleEl = head.querySelector('strong');
+        const artistEl = head.querySelector('span');
+        const imgEl = head.querySelector('img');
+        if (titleEl) titleEl.textContent = t.title || '';
+        if (artistEl) artistEl.textContent = t.artist || '';
+        if (imgEl && art) imgEl.src = art;
+      }
+      updateGlobalPlayerButtons();
+      return;
+    }
+
+    if (activeEngine !== 'youtube') {
+      destroyYtPlayer();
+    }
+
+    currentPlayerTrackKey = trackKey;
+    const art = safeUrl(t.albumArt);
+    const hasNativeControls = activeEngine === 'spotify_sdk' || activeEngine === 'audio' || activeEngine === 'youtube';
+    const hasClipBadge = !isRoomTrack && t.startSec != null && t.endSec != null && Number(t.endSec) > Number(t.startSec);
+    const initialDur = hasClipBadge ? formatSec(t.endSec) : formatSec(getTrackDurationSec(t));
+
+    el.innerHTML = `
+      <div class="global-player ${playerMinimized ? 'minimized' : ''}">
+        ${isRoomTrack
+          ? `<div class="player-sync-badge">● ${activeEngine === 'spotify_sdk' ? 'Spotify Premium SDK' : 'Full Song'} Synced in ${esc(state.nowPlayingRoomTitle)}</div>`
+          : (hasClipBadge
+              ? `<div class="player-sync-badge">● ${t.source === 'spotify' ? 'Spotify' : 'YouTube'} Clip ${formatSec(t.startSec)} – ${formatSec(t.endSec)}</div>`
+              : (activeEngine === 'spotify_sdk' ? `<div class="player-sync-badge">● Spotify Premium SDK</div>` : ''))}
+        <div class="global-player-head">
+          ${art ? `<img src="${esc(art)}" alt="">` : `<div style="width:40px;height:40px;border-radius:9px;background:#0E8A8C;display:grid;place-items:center;flex:0 0 auto">🎵</div>`}
+          <div class="grow">
+            <strong>${esc(t.title)}</strong>
+            <span>${esc(t.artist)}</span>
+          </div>
+          ${hasNativeControls ? `
+            <button type="button" class="icon-btn" style="width:30px;height:30px;background:rgba(255,255,255,.06);border-color:rgba(255,255,255,.12);color:${state.loopAudio ? '#F2A93B' : '#98A9AA'}" id="globalLoopBtn" title="Loop playback">🔁</button>
+            <button type="button" class="spotify-play-btn" id="globalTogglePlayBtn">${state.isPlaying ? '⏸' : '▶'}</button>
+          ` : ''}
+          <button type="button" class="icon-btn" style="width:30px;height:30px;background:rgba(255,255,255,.06);border-color:rgba(255,255,255,.12);color:#98A9AA" id="globalMinimizeBtn" title="${playerMinimized ? 'Expand player' : 'Minimize player'}">${playerMinimized ? '▴' : '▾'}</button>
+          <button type="button" class="icon-btn" style="width:30px;height:30px;background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.14);color:#FAF6EE" id="closeGlobalPlayerBtn" title="Close player">✕</button>
+        </div>
+        <div id="playerTapSyncWrap">${state.autoplayBlocked ? `<button type="button" class="sync-tap-btn" id="tapToSyncAudioBtn" style="width:100%;justify-content:center">🔊 Tap to Enable Audio Playback</button>` : ''}</div>
+        ${hasNativeControls ? `
+          <div class="player-progress-wrap">
+            <span id="playerCurTime">${hasClipBadge ? formatSec(t.startSec) : '0:00'}</span>
+            <div class="player-progress-track" id="playerProgressTrack">
+              <div class="player-progress-fill" id="playerProgressFill"></div>
+            </div>
+            <span id="playerDurTime">${initialDur}</span>
+          </div>
+        ` : (trackId ? `
+          <iframe
+            src="https://open.spotify.com/embed/track/${encodeURIComponent(trackId)}?utm_source=generator&theme=${state.theme === 'dark' ? '0' : '1'}"
+            allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
+            loading="lazy"
+            title="${esc(t.title)}">
+          </iframe>
+        ` : '')}
+        ${activeEngine === 'youtube' ? `<div class="yt-embed-shell"><div id="ytPlayerMount"></div></div>` : ''}
+      </div>
+    `;
+  }
+
+  function renderMobileNav() {
+    const items = [
+      { id: 'home', label: 'Feed', icon: 'home' },
+      { id: 'rooms', label: 'Rooms', icon: 'radio' },
+      { id: 'messages', label: 'DMs', icon: 'send' },
+      { id: 'circles', label: 'Circles', icon: 'compass' },
+      { id: 'profile', label: 'Settings', icon: 'settings' }
+    ];
+    return `
+      <nav class="mobile-nav" aria-label="Mobile Navigation">
+        ${items.map(it => `
+          <button type="button" class="${state.route === it.id ? 'active' : ''}" data-route="${it.id}">
+            <i data-lucide="${it.icon}"></i>
+            <span>${it.label}</span>
+          </button>
+        `).join('')}
+      </nav>
+    `;
+  }
+
+  function renderAuthScreen() {
+    const isRegister = state.authTab === 'register';
+    const isVerifying = isRegister && !!state.pendingEmail;
+    return `
+      <div class="auth-shell">
+        <div class="auth-card">
+          <div class="auth-head">
+            <div class="brand-mark" style="padding:0">
+              ${renderBrandLogoBox()}
+              <div>
+                <strong>baithak</strong>
+                <span class="brand-sub">a gathering place</span>
+              </div>
+            </div>
+            <button type="button" class="icon-btn" id="toggleThemeBtn" title="Switch Theme">
+              <i data-lucide="${state.theme === 'dark' ? 'sun' : 'moon'}"></i>
+            </button>
+          </div>
+
+          <div class="auth-tabs">
+            <button type="button" class="${!isRegister ? 'active' : ''}" data-auth-tab="login">Sign In</button>
+            <button type="button" class="${isRegister ? 'active' : ''}" data-auth-tab="register">Create Account</button>
+          </div>
+
+          ${state.authError ? `<div class="auth-error">${esc(state.authError)}</div>` : ''}
+
+          ${!isRegister ? `
+            <form id="loginForm">
+              <div class="field"><label>Email</label><input type="email" name="email" placeholder="you@example.com" required></div>
+              <div class="field"><label>Password</label><input type="password" name="password" placeholder="••••••••" required></div>
+              <button class="btn btn-teal" style="width:100%" type="submit">Sign In</button>
+            </form>
+          ` : isVerifying ? `
+            <div class="auth-info">
+              We sent a 6-digit verification code to <strong>${esc(state.pendingEmail)}</strong>.${state.pendingDelivery === 'outbox' ? ' (Local server outbox: <code>storage/mail_outbox.log</code>)' : ''}
+            </div>
+            <form id="verifyEmailForm">
+              <div class="field"><label>Verification Code</label><input type="text" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="123456" required></div>
+              <button class="btn btn-teal" style="width:100%;margin-bottom:8px" type="submit">Verify & Create Account</button>
+            </form>
+            <div style="display:flex;gap:8px">
+              <button type="button" class="btn btn-sm btn-outline" style="flex:1" id="resendCodeBtn">Resend Code</button>
+              <button type="button" class="btn btn-sm btn-outline" style="flex:1" id="cancelVerifyBtn">Change Email</button>
+            </div>
+          ` : `
+            <form id="registerForm">
+              <div class="field"><label>Name</label><input type="text" name="name" placeholder="Your name" required></div>
+              <div class="field"><label>Handle</label><input type="text" name="handle" placeholder="@username" required></div>
+              <div class="field"><label>Email</label><input type="email" name="email" placeholder="you@gmail.com" required></div>
+              <div class="field"><label>Password</label><input type="password" name="password" placeholder="At least 6 characters" minlength="6" required></div>
+              <button class="btn btn-teal" style="width:100%" type="submit">Send Verification Code</button>
+            </form>
+          `}
+        </div>
+      </div>
+    `;
+  }
+
+  function updateShellChromeInPlace() {
+    document.querySelectorAll('.nav-item[data-route], .mobile-nav button[data-route]').forEach(btn => {
+      btn.classList.toggle('active', btn.getAttribute('data-route') === state.route);
+    });
+    const unreadCount = state.notifications.filter(n => n.unread).length;
+    const notifSig = String(unreadCount);
+    if (notifSig !== lastNotifSig) {
+      const badge = document.getElementById('navNotifBadge');
+      if (badge) {
+        badge.textContent = unreadCount ? String(unreadCount) : '';
+        badge.classList.toggle('hidden', !unreadCount);
+      }
+      lastNotifSig = notifSig;
+    }
+    if (state.rooms.length !== lastRoomCount) {
+      const roomsLbl = document.getElementById('topbarRoomsLabel');
+      if (roomsLbl) roomsLbl.textContent = `Live Rooms (${state.rooms.length})`;
+      lastRoomCount = state.rooms.length;
+    }
+    const clearBtn = document.getElementById('clearGlobalSearchBtn');
+    if (clearBtn) clearBtn.classList.toggle('hidden', !state.search);
+
+    const mini = document.getElementById('sidebarProfileMini');
+    if (mini && state.user) {
+      mini.innerHTML = `
+        ${avatarHtml(state.user.name, state.user.color, 40)}
+        <div class="grow">
+          <strong>${esc(state.user.name)}</strong>
+          <span>${esc(state.user.handle)}</span>
+        </div>
+      `;
+    }
+  }
+
+  function updateSinglePostCardInPlace(postId) {
+    const cards = document.querySelectorAll(`.post-card[data-post-id="${CSS.escape(postId)}"]`);
+    if (!cards.length || !state.user) return false;
+    const post = state.posts.find(p => p.id === postId)
+      || state.searchResults.posts.find(p => p.id === postId)
+      || state.viewingProfilePosts.find(p => p.id === postId);
+    if (!post) return false;
+
+    const liked = (post.likes || []).includes(state.user.id);
+    const saved = (post.savedBy || []).includes(state.user.id);
+    cards.forEach(card => {
+      const likeBtn = card.querySelector(`[data-like-post="${CSS.escape(postId)}"]`);
+      if (likeBtn) {
+        likeBtn.classList.toggle('action-liked', liked);
+        const span = likeBtn.querySelector('span');
+        if (span) span.textContent = String((post.likes || []).length);
+      }
+      const saveBtn = card.querySelector(`[data-save-post="${CSS.escape(postId)}"]`);
+      if (saveBtn) saveBtn.classList.toggle('saved', saved);
+      const cmtBtn = card.querySelector(`[data-focus-comment="${CSS.escape(postId)}"] span`);
+      if (cmtBtn) cmtBtn.textContent = String((post.comments || []).length);
+    });
+    return true;
+  }
+
+  function render() {
+    document.documentElement.dir = state.lang === 'ur' ? 'rtl' : 'ltr';
+
+    if (state.loggedOut) {
+      shellBuilt = false;
+      shellLoggedOut = true;
+      lastRenderedRoute = '';
+      document.getElementById('app').innerHTML = renderAuthScreen();
+      renderModal();
+      renderGlobalPlayer();
+      if (window.lucide) lucide.createIcons();
+      return;
+    }
+
+    const needsShellRebuild = !shellBuilt
+      || shellLoggedOut !== false
+      || shellLang !== state.lang
+      || shellTheme !== state.theme
+      || !document.getElementById('mainViewMount');
+
+    let mainView = '';
+    if (state.route === 'home') mainView = renderHome();
+    else if (state.route === 'search') mainView = renderSearch();
+    else if (state.route === 'user') mainView = renderUserProfile();
+    else if (state.route === 'rooms') mainView = renderRooms();
+    else if (state.route === 'messages') mainView = renderMessages();
+    else if (state.route === 'circles') mainView = renderCircles();
+    else if (state.route === 'notifications') mainView = renderNotifications();
+    else if (state.route === 'profile') mainView = renderProfile();
+
+    const routeChanged = state.route !== lastRenderedRoute;
+
+    if (needsShellRebuild) {
+      shellBuilt = true;
+      shellLoggedOut = false;
+      shellLang = state.lang;
+      shellTheme = state.theme;
+      lastNotifSig = '';
+      lastRoomCount = -1;
+
+      document.getElementById('app').innerHTML = `
+        <div class="app-shell">
+          ${renderSidebar()}
+          <main class="main-content">
+            ${renderTopbar()}
+            <div id="mainViewMount">${mainView}</div>
+          </main>
+          ${renderMobileNav()}
+        </div>
+      `;
+      if (window.lucide) lucide.createIcons();
+    } else {
+      updateShellChromeInPlace();
+      const mount = document.getElementById('mainViewMount');
+      if (mount) {
+        mount.innerHTML = mainView;
+        if (routeChanged) {
+          mount.classList.remove('route-animate');
+          void mount.offsetWidth;
+          mount.classList.add('route-animate');
+        }
+        if (window.lucide) lucide.createIcons({ attrs: {}, nameAttr: 'data-lucide' });
+      }
+    }
+
+    lastRenderedRoute = state.route;
+
+    if (state.route === 'rooms') {
+      const chatLog = document.getElementById('roomChatLog');
+      if (chatLog) chatLog.scrollTop = chatLog.scrollHeight;
+    } else if (state.route === 'messages') {
+      const dmLog = document.getElementById('dmChatLog');
+      if (dmLog) dmLog.scrollTop = dmLog.scrollHeight;
+    }
+
+    renderModal();
+    renderGlobalPlayer();
+  }
+
+  // Fallback audio ended listener
+  const audioEl = document.getElementById('spotifyAudioPlayer');
+  if (audioEl) {
+    audioEl.addEventListener('ended', () => {
+      if (!audioEl.loop) {
+        state.isPlaying = false;
+        updateGlobalPlayerButtons();
+      }
+    });
+  }
+
+  // ==================== GLOBAL EVENT DELEGATION ====================
+
+  document.addEventListener('click', async (e) => {
+    const viewUserBtn = e.target.closest('[data-view-user]');
+    if (viewUserBtn) {
+      await openUserProfile(viewUserBtn.getAttribute('data-view-user'));
+      return;
+    }
+
+    const followBtn = e.target.closest('[data-toggle-follow]');
+    if (followBtn) {
+      const targetId = followBtn.getAttribute('data-toggle-follow');
+      const res = await api('/api/social.php?action=toggle_follow', {
+        method: 'POST',
+        body: { userId: targetId }
+      });
+      if (res.ok) {
+        state.viewingProfileFollowing = !!res.following;
+        if (state.viewingProfile) {
+          state.viewingProfile.followers = res.followers || [];
+        }
+        render();
+      } else {
+        toast(res.error || 'Could not update follow');
+      }
+      return;
+    }
+
+    const msgUserBtn = e.target.closest('[data-message-user]');
+    if (msgUserBtn) {
+      state.activePeerId = msgUserBtn.getAttribute('data-message-user');
+      state.route = 'messages';
+      stopRoomPolling();
+      render();
+      await loadMessages(state.activePeerId);
+      startDmPolling();
+      return;
+    }
+
+    const routeBtn = e.target.closest('[data-route]');
+    if (routeBtn) {
+      const nextRoute = routeBtn.getAttribute('data-route');
+      state.route = nextRoute;
+      if (nextRoute !== 'rooms') stopRoomPolling();
+      if (nextRoute !== 'messages') stopDmPolling();
+
+      if (nextRoute === 'messages') {
+        render();
+        await loadMessages(state.activePeerId);
+        startDmPolling();
+      } else if (nextRoute === 'rooms' && state.activeRoomId) {
+        render();
+        await syncRoomState(state.activeRoomId, true);
+        startRoomPolling();
+      } else {
+        render();
+      }
+      return;
+    }
+
+    if (e.target.closest('#clearGlobalSearchBtn')) {
+      const inp = document.getElementById('globalSearchInput');
+      if (inp) inp.value = '';
+      await runGlobalSearch('');
+      return;
+    }
+
+    if (e.target.closest('#toggleThemeBtn, #toggleThemeTopBtn, #settingsThemeBtn')) {
+      applyTheme(state.theme === 'dark' ? 'light' : 'dark');
+      render();
+      return;
+    }
+
+    if (e.target.closest('#toggleLangBtn, #settingsLangBtn')) {
+      state.lang = state.lang === 'en' ? 'ur' : 'en';
+      render();
+      return;
+    }
+
+    if (e.target.closest('#logoutBtn, #settingsLogoutBtn')) {
+      await api('/api/auth.php?action=logout', { method: 'POST' });
+      const audio = document.getElementById('spotifyAudioPlayer');
+      if (audio) audio.pause();
+      if (spotifyPlayer) {
+        try { spotifyPlayer.disconnect(); } catch (_) {}
+        spotifyPlayer = null;
+        spotifyDeviceId = '';
+        spotifySdkReady = false;
+      }
+      destroyYtPlayer();
+      stopAllPollers();
+      stopProgressTicker();
+      state.nowPlaying = null;
+      state.nowPlayingRoomTitle = '';
+      state.isPlaying = false;
+      state.autoplayBlocked = false;
+      state.spotifyAuth = { connected: false, isPremium: false, product: '', displayName: '', redirectUri: state.spotifyAuth.redirectUri || '' };
+      state.modal = null;
+      state.posts = [];
+      state.dmMessages = [];
+      state.notifications = [];
+      state.search = '';
+      state.viewingProfile = null;
+      state.viewingProfilePosts = [];
+      state.user = null;
+      state.loggedOut = true;
+      state.authTab = 'login';
+      state.authError = '';
+      state.pendingEmail = '';
+      state.route = 'home';
+      toast('Logged out');
+      render();
+      return;
+    }
+
+    const authTabBtn = e.target.closest('[data-auth-tab]');
+    if (authTabBtn) {
+      state.authTab = authTabBtn.getAttribute('data-auth-tab');
+      state.authError = '';
+      render();
+      return;
+    }
+
+    if (e.target.closest('#cancelVerifyBtn')) {
+      state.pendingEmail = '';
+      state.authError = '';
+      render();
+      return;
+    }
+
+    if (e.target.closest('#resendCodeBtn')) {
+      if (!state.pendingEmail) return;
+      const res = await api('/api/auth.php?action=resend_code', {
+        method: 'POST',
+        body: { email: state.pendingEmail }
+      });
+      if (res.ok) toast('New verification code sent!');
+      else toast(res.error || 'Could not resend code');
+      return;
+    }
+
+    const colorSwatch = e.target.closest('[data-pick-color]');
+    if (colorSwatch) {
+      const col = colorSwatch.getAttribute('data-pick-color');
+      const hiddenInput = document.getElementById('profileColorInput');
+      if (hiddenInput) hiddenInput.value = col;
+      document.querySelectorAll('.color-swatch').forEach(btn => {
+        btn.classList.toggle('active', btn.getAttribute('data-pick-color') === col);
+      });
+      return;
+    }
+
+    if (e.target.closest('#openComposerBtn, #qcTriggerBtn, #qcPhotoBtn, #qcPostBtn')) {
+      const clickedPhoto = !!e.target.closest('#qcPhotoBtn');
+      state.modal = 'composer';
+      state.selectedTrack = null;
+      state.selectedPhotoName = '';
+      state.spotifyQuery = '';
+      state.spotifyError = '';
+      renderModal();
+      if (clickedPhoto) {
+        const photoLbl = document.getElementById('postPhotoLabel');
+        if (photoLbl) photoLbl.style.borderColor = 'var(--teal)';
+      }
+      return;
+    }
+
+    if (e.target.closest('#openSpotifySearchBtn, #qcSpotifyBtn')) {
+      state.modal = 'spotify';
+      state.selectedTrack = null;
+      state.spotifyQuery = '';
+      state.spotifyError = '';
+      renderModal();
+      searchSpotify('Taimour Baig');
+      return;
+    }
+
+    if (e.target.closest('#roomQueueSpotifyBtn')) {
+      state.modal = 'room_spotify';
+      state.selectedTrack = null;
+      state.spotifyQuery = '';
+      state.spotifyError = '';
+      renderModal();
+      searchSpotify('Taimour Baig');
+      return;
+    }
+
+    if (e.target.closest('#tapToSyncAudioBtn')) {
+      state.autoplayBlocked = false;
+      if (state.route === 'rooms' && state.activeRoomId) {
+        await syncRoomState(state.activeRoomId, true);
+      }
+      resumeActivePlayer();
+      return;
+    }
+
+    if (e.target.closest('#roomSyncToggleBtn')) {
+      const room = state.rooms.find(r => r.id === state.activeRoomId);
+      if (!room || !room.nowPlaying) return;
+      const currentlyPlaying = room.playback ? !!room.playback.isPlaying : false;
+      const curPos = getActivePositionSec();
+      const res = await api('/api/social.php?action=room_playback', {
+        method: 'POST',
+        body: {
+          roomId: room.id,
+          track: room.nowPlaying,
+          isPlaying: !currentlyPlaying,
+          positionSec: curPos
+        }
+      });
+      if (res.ok) {
+        await syncRoomState(room.id, true);
+      } else {
+        toast(res.error || 'Unable to control room playback');
+      }
+      return;
+    }
+
+    const permBtn = e.target.closest('[data-room-perm]');
+    if (permBtn) {
+      const perm = permBtn.getAttribute('data-room-perm');
+      const room = state.rooms.find(r => r.id === state.activeRoomId);
+      if (!room) return;
+      const res = await api('/api/social.php?action=room_settings', {
+        method: 'POST',
+        body: { roomId: room.id, musicPermission: perm, moderators: room.moderators || [] }
+      });
+      if (res.ok) {
+        room.musicPermission = res.musicPermission;
+        room.moderators = res.moderators;
+        toast('Room music permissions updated');
+        updateRoomViewInPlace();
+      } else {
+        toast(res.error || 'Only the room admin can change permissions');
+      }
+      return;
+    }
+
+    const modChip = e.target.closest('[data-toggle-room-mod]');
+    if (modChip) {
+      const modId = modChip.getAttribute('data-toggle-room-mod');
+      const room = state.rooms.find(r => r.id === state.activeRoomId);
+      if (!room) return;
+      const currentMods = Array.isArray(room.moderators) ? [...room.moderators] : [];
+      const idx = currentMods.indexOf(modId);
+      if (idx >= 0) currentMods.splice(idx, 1);
+      else currentMods.push(modId);
+      const res = await api('/api/social.php?action=room_settings', {
+        method: 'POST',
+        body: { roomId: room.id, musicPermission: room.musicPermission || 'moderators', moderators: currentMods }
+      });
+      if (res.ok) {
+        room.moderators = res.moderators;
+        updateRoomViewInPlace();
+      } else {
+        toast(res.error || 'Could not update moderators');
+      }
+      return;
+    }
+
+    if (e.target.closest('#openCreateRoomBtn')) {
+      state.modal = 'create_room';
+      renderModal();
+      return;
+    }
+
+    if (e.target.closest('#addStoryTrigger')) {
+      state.modal = 'create_story';
+      renderModal();
+      return;
+    }
+
+    const storyBtn = e.target.closest('[data-view-story]');
+    if (storyBtn) {
+      state.viewingStoryId = storyBtn.getAttribute('data-view-story');
+      state.modal = 'view_story';
+      renderModal();
+      return;
+    }
+
+    if (e.target.closest('#prevStoryBtn') || e.target.closest('#nextStoryBtn')) {
+      const idx = state.stories.findIndex(x => x.id === state.viewingStoryId);
+      const dir = e.target.closest('#nextStoryBtn') ? 1 : -1;
+      const next = state.stories[idx + dir];
+      if (next) {
+        state.viewingStoryId = next.id;
+        renderModal();
+      }
+      return;
+    }
+
+    if (e.target.id === 'closeModalBackdrop' || e.target.closest('#closeModalBtn')) {
+      state.modal = null;
+      renderModal();
+      return;
+    }
+
+    if (e.target.closest('#runSpotifySearchBtn')) {
+      const q = document.getElementById('spotifyQueryInput')?.value || '';
+      searchSpotify(q);
+      return;
+    }
+
+    if (e.target.closest('#clearSelectedTrackBtn')) {
+      state.selectedTrack = null;
+      renderSpotifyModalParts();
+      return;
+    }
+
+    const presetBtn = e.target.closest('[data-clip-preset]');
+    if (presetBtn && state.selectedTrack) {
+      const preset = presetBtn.getAttribute('data-clip-preset');
+      const maxDur = getTrackDurationSec(state.selectedTrack);
+      const s = Number(state.selectedTrack.startSec || 0);
+      if (preset === 'full') {
+        state.selectedTrack.startSec = 0;
+        state.selectedTrack.endSec = maxDur;
+      } else {
+        const len = Number(preset) || 30;
+        const clampedStart = Math.max(0, Math.min(s, maxDur - Math.min(len, maxDur)));
+        state.selectedTrack.startSec = clampedStart;
+        state.selectedTrack.endSec = Math.min(maxDur, clampedStart + len);
+      }
+      updateClipUiFromSelectedTrack();
+      return;
+    }
+
+    if (e.target.closest('#previewSelectedClipBtn') && state.selectedTrack) {
+      await playTrack(state.selectedTrack, {
+        seekSec: Number(state.selectedTrack.startSec || 0),
+        shouldPlay: true
+      });
+      return;
+    }
+
+    if (e.target.closest('#connectSpotifyBtn')) {
+      window.location.href = '/api/spotify/login.php';
+      return;
+    }
+
+    if (e.target.closest('#disconnectSpotifyBtn')) {
+      const res = await api('/api/spotify/token.php?action=disconnect', { method: 'POST' });
+      if (res && res.ok) {
+        if (spotifyPlayer) {
+          try { spotifyPlayer.disconnect(); } catch (_) {}
+          spotifyPlayer = null;
+          spotifyDeviceId = '';
+          spotifySdkReady = false;
+        }
+        state.spotifyAuth = {
+          connected: false,
+          isPremium: false,
+          product: '',
+          displayName: '',
+          redirectUri: res.redirectUri || state.spotifyAuth.redirectUri || ''
+        };
+        toast('Spotify account disconnected');
+        render();
+      }
+      return;
+    }
+
+    const pickSourceBtn = e.target.closest('[data-pick-source]');
+    if (pickSourceBtn && state.selectedTrack) {
+      const src = pickSourceBtn.getAttribute('data-pick-source');
+      if (src === 'spotify' && !state.spotifyAuth.isPremium) {
+        toast('Link a Spotify Premium account to post/play via Spotify SDK — using YouTube for Free users.');
+        return;
+      }
+      state.selectedTrack.source = src;
+      renderSpotifyModalParts();
+      return;
+    }
+
+    const pickBtn = e.target.closest('[data-pick-track]');
+    if (pickBtn) {
+      const idx = Number(pickBtn.getAttribute('data-pick-track'));
+      const baseTrack = state.spotifyResults[idx];
+      if (!baseTrack) return;
+      const maxDur = getTrackDurationSec(baseTrack);
+      state.selectedTrack = {
+        ...baseTrack,
+        source: state.spotifyAuth.isPremium ? 'spotify' : 'youtube',
+        startSec: 0,
+        endSec: state.modal === 'room_spotify' ? null : Math.min(30, maxDur)
+      };
+      renderSpotifyModalParts();
+
+      // Background-resolve full YouTube + preview URL so clip preview/duration is ready
+      const pickedId = baseTrack.id;
+      resolveTrackMedia(baseTrack).then((media) => {
+        if (state.selectedTrack && state.selectedTrack.id === pickedId) {
+          if (media.previewUrl) state.selectedTrack.previewUrl = media.previewUrl;
+          if (media.youtubeId) state.selectedTrack.youtubeId = media.youtubeId;
+          if (media.youtubeCandidates) state.selectedTrack.youtubeCandidates = media.youtubeCandidates;
+          if (media.youtubeDurationSec && !state.selectedTrack.durationMs) {
+            state.selectedTrack.durationMs = media.youtubeDurationSec * 1000;
+          }
+          if (state.modal !== 'room_spotify') {
+            updateClipUiFromSelectedTrack();
+          }
+        }
+      });
+      return;
+    }
+
+    if (e.target.closest('#submitPostBtn')) {
+      if (isSubmittingAction) return;
+      const btn = e.target.closest('#submitPostBtn');
+      const text = document.getElementById('postTextInput')?.value || '';
+      const mood = document.getElementById('postMoodSelect')?.value || 'Chill';
+      const fileInput = document.getElementById('postImageFile');
+      isSubmittingAction = true;
+      if (btn) btn.disabled = true;
+      try {
+        let images = [];
+        if (fileInput && fileInput.files && fileInput.files[0]) {
+          const fd = new FormData();
+          fd.append('file', fileInput.files[0]);
+          const up = await api('/api/social.php?action=upload', { method: 'POST', body: fd });
+          if (!up.ok || !up.url) {
+            toast(up.error || 'Image upload failed');
+            return;
+          }
+          images.push(up.url);
+        }
+        let trackToPost = state.selectedTrack ? { ...state.selectedTrack } : null;
+        if (trackToPost && !trackToPost.youtubeId && !trackToPost.previewUrl) {
+          const media = await resolveTrackMedia(trackToPost);
+          if (media.previewUrl) trackToPost.previewUrl = media.previewUrl;
+          if (media.youtubeId) trackToPost.youtubeId = media.youtubeId;
+          if (media.youtubeCandidates) trackToPost.youtubeCandidates = media.youtubeCandidates;
+        }
+        const res = await api('/api/posts.php?action=create', {
+          method: 'POST',
+          body: { text, mood, track: trackToPost, images }
+        });
+        if (res.ok) {
+          state.modal = null;
+          state.selectedTrack = null;
+          state.selectedPhotoName = '';
+          toast('Published to Baithak!');
+          await loadPosts();
+        } else {
+          toast(res.error || 'Could not publish post');
+        }
+      } finally {
+        isSubmittingAction = false;
+        if (btn) btn.disabled = false;
+      }
+      return;
+    }
+
+    if (e.target.closest('#submitRoomTrackBtn')) {
+      if (isSubmittingAction || !state.selectedTrack || !state.activeRoomId) return;
+      const btn = e.target.closest('#submitRoomTrackBtn');
+      isSubmittingAction = true;
+      if (btn) btn.disabled = true;
+      try {
+        const trackWithAudio = { ...state.selectedTrack, startSec: null, endSec: null };
+        const media = await resolveTrackMedia(trackWithAudio);
+        if (media.previewUrl) trackWithAudio.previewUrl = media.previewUrl;
+        if (media.youtubeId) trackWithAudio.youtubeId = media.youtubeId;
+        if (media.youtubeCandidates) trackWithAudio.youtubeCandidates = media.youtubeCandidates;
+        if (media.youtubeDurationSec && !trackWithAudio.durationMs) {
+          trackWithAudio.durationMs = media.youtubeDurationSec * 1000;
+        }
+
+        const res = await api('/api/social.php?action=room_playback', {
+          method: 'POST',
+          body: { roomId: state.activeRoomId, track: trackWithAudio, isPlaying: true, positionSec: 0, announce: true }
+        });
+        if (res.ok) {
+          state.modal = null;
+          renderModal();
+          await syncRoomState(state.activeRoomId, true);
+        } else {
+          toast(res.error || 'Unable to change room song');
+        }
+      } finally {
+        isSubmittingAction = false;
+        if (btn) btn.disabled = false;
+      }
+      return;
+    }
+
+    const playBtn = e.target.closest('[data-play-track]');
+    if (playBtn) {
+      const track = JSON.parse(playBtn.getAttribute('data-play-track'));
+      const inRoomStage = !!playBtn.closest('#roomNowPlayingWrap');
+      if (inRoomStage) {
+        const room = state.rooms.find(r => r.id === state.activeRoomId);
+        if (room && state.activeRoomAccess.canControlMusic) {
+          const fullTrack = { ...track, startSec: null, endSec: null };
+          const media = await resolveTrackMedia(fullTrack);
+          if (media.previewUrl) fullTrack.previewUrl = media.previewUrl;
+          if (media.youtubeId) fullTrack.youtubeId = media.youtubeId;
+          if (media.youtubeCandidates) fullTrack.youtubeCandidates = media.youtubeCandidates;
+          if (media.youtubeDurationSec && !fullTrack.durationMs) fullTrack.durationMs = media.youtubeDurationSec * 1000;
+          await api('/api/social.php?action=room_playback', {
+            method: 'POST',
+            body: { roomId: room.id, track: fullTrack, isPlaying: true, positionSec: 0 }
+          });
+          await syncRoomState(room.id, true);
+        } else {
+          await playTrack(track, { roomTitle: room ? room.title : 'Room' });
+        }
+      } else {
+        await playTrack(track);
+      }
+      return;
+    }
+
+    if (e.target.closest('#globalTogglePlayBtn')) {
+      toggleAudio();
+      return;
+    }
+
+    if (e.target.closest('#globalLoopBtn')) {
+      state.loopAudio = !state.loopAudio;
+      const audio = document.getElementById('spotifyAudioPlayer');
+      if (audio) audio.loop = state.loopAudio && !state.nowPlayingRoomTitle && !(state.nowPlaying && state.nowPlaying.endSec != null);
+      updateGlobalPlayerButtons();
+      return;
+    }
+
+    const progTrack = e.target.closest('#playerProgressTrack');
+    if (progTrack && state.nowPlaying) {
+      const rect = progTrack.getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const isRoom = !!state.nowPlayingRoomTitle;
+      const t = state.nowPlaying;
+      const clipStart = (!isRoom && t.startSec != null) ? Number(t.startSec) : 0;
+      const clipEnd = (!isRoom && t.endSec != null && Number(t.endSec) > clipStart) ? Number(t.endSec) : 0;
+      const targetSec = clipEnd > clipStart
+        ? clipStart + ratio * (clipEnd - clipStart)
+        : ratio * getActiveDurationSec();
+      seekActivePlayer(targetSec);
+      if (isRoom && state.activeRoomId && state.activeRoomAccess.canControlMusic) {
+        api('/api/social.php?action=room_playback', {
+          method: 'POST',
+          body: { roomId: state.activeRoomId, track: t, isPlaying: state.isPlaying, positionSec: targetSec }
+        });
+      }
+      return;
+    }
+
+    if (e.target.closest('#globalMinimizeBtn')) {
+      playerMinimized = !playerMinimized;
+      const gp = document.querySelector('.global-player');
+      const minBtn = document.getElementById('globalMinimizeBtn');
+      if (gp) gp.classList.toggle('minimized', playerMinimized);
+      if (minBtn) {
+        minBtn.textContent = playerMinimized ? '▴' : '▾';
+        minBtn.title = playerMinimized ? 'Expand player' : 'Minimize player';
+      }
+      return;
+    }
+
+    if (e.target.closest('#closeGlobalPlayerBtn')) {
+      const audio = document.getElementById('spotifyAudioPlayer');
+      if (audio) audio.pause();
+      if (spotifyPlayer && spotifySdkReady) {
+        spotifyPlayer.pause().catch(() => {});
+      }
+      destroyYtPlayer();
+      stopProgressTicker();
+      state.nowPlaying = null;
+      state.nowPlayingRoomTitle = '';
+      state.isPlaying = false;
+      state.autoplayBlocked = false;
+      renderGlobalPlayer();
+      return;
+    }
+
+    const focusCommentBtn = e.target.closest('[data-focus-comment]');
+    if (focusCommentBtn) {
+      const postId = focusCommentBtn.getAttribute('data-focus-comment');
+      const card = focusCommentBtn.closest('.post-card') || document.querySelector(`.post-card[data-post-id="${CSS.escape(postId)}"]`);
+      const input = card ? card.querySelector('.comment-input-row input') : null;
+      if (input) {
+        input.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        input.focus();
+      }
+      return;
+    }
+
+    const likeBtn = e.target.closest('[data-like-post]');
+    if (likeBtn) {
+      const postId = likeBtn.getAttribute('data-like-post');
+      const res = await api('/api/posts.php?action=like', { method: 'POST', body: { postId } });
+      if (res.ok) {
+        [state.posts, state.searchResults.posts, state.viewingProfilePosts].forEach(arr => {
+          const p = (arr || []).find(x => x.id === postId);
+          if (p) p.likes = res.likes;
+        });
+        if (!updateSinglePostCardInPlace(postId)) render();
+      }
+      return;
+    }
+
+    const deleteBtn = e.target.closest('[data-delete-post]');
+    if (deleteBtn) {
+      const postId = deleteBtn.getAttribute('data-delete-post');
+      const res = await api('/api/posts.php?action=delete', { method: 'POST', body: { postId } });
+      if (res.ok) {
+        toast('Post deleted');
+        state.posts = state.posts.filter(p => p.id !== postId);
+        state.viewingProfilePosts = state.viewingProfilePosts.filter(p => p.id !== postId);
+        state.searchResults.posts = state.searchResults.posts.filter(p => p.id !== postId);
+        render();
+      } else {
+        toast(res.error || 'Could not delete post');
+      }
+      return;
+    }
+
+    const saveBtn = e.target.closest('[data-save-post]');
+    if (saveBtn) {
+      const postId = saveBtn.getAttribute('data-save-post');
+      const res = await api('/api/posts.php?action=save', { method: 'POST', body: { postId } });
+      if (res.ok) {
+        toast(res.saved ? 'Saved to bookmarks' : 'Removed from bookmarks');
+        [state.posts, state.searchResults.posts, state.viewingProfilePosts].forEach(arr => {
+          const p = (arr || []).find(x => x.id === postId);
+          if (p && res.savedBy) p.savedBy = res.savedBy;
+        });
+        if (!updateSinglePostCardInPlace(postId)) render();
+      }
+      return;
+    }
+
+    const tagChip = e.target.closest('[data-tag]');
+    if (tagChip) {
+      await runGlobalSearch('#' + tagChip.getAttribute('data-tag'));
+      return;
+    }
+
+    const moodBtn = e.target.closest('[data-mood]');
+    if (moodBtn) {
+      state.mood = moodBtn.getAttribute('data-mood');
+      await loadPosts();
+      return;
+    }
+
+    const circleBtn = e.target.closest('[data-toggle-circle]');
+    if (circleBtn) {
+      const circleId = circleBtn.getAttribute('data-toggle-circle');
+      await api('/api/social.php?action=toggle_circle', { method: 'POST', body: { circleId } });
+      await loadBootstrap();
+      return;
+    }
+
+    const joinRoomBtn = e.target.closest('[data-join-room]');
+    if (joinRoomBtn) {
+      stopDmPolling();
+      state.activeRoomId = joinRoomBtn.getAttribute('data-join-room');
+      state.route = 'rooms';
+      render();
+      await syncRoomState(state.activeRoomId, true);
+      startRoomPolling();
+      return;
+    }
+
+    const peerBtn = e.target.closest('[data-select-peer]');
+    if (peerBtn) {
+      const peerId = peerBtn.getAttribute('data-select-peer');
+      await loadMessages(peerId);
+      startDmPolling();
+      return;
+    }
+
+    if (e.target.closest('#markReadBtn')) {
+      await api('/api/social.php?action=mark_notifications_read', { method: 'POST' });
+      await loadBootstrap();
+      return;
+    }
+  });
+
+  // Double-tap post card to like
+  document.addEventListener('dblclick', async (e) => {
+    const card = e.target.closest('.post-card');
+    if (!card || e.target.closest('button, input, textarea')) return;
+    const burst = document.createElement('div');
+    burst.className = 'heart-burst';
+    burst.textContent = '❤️';
+    card.appendChild(burst);
+    setTimeout(() => burst.remove(), 800);
+    const postId = card.getAttribute('data-post-id');
+    const res = await api('/api/posts.php?action=like', { method: 'POST', body: { postId } });
+    if (res.ok) {
+      [state.posts, state.searchResults.posts, state.viewingProfilePosts].forEach(arr => {
+        const p = (arr || []).find(x => x.id === postId);
+        if (p) p.likes = res.likes;
+      });
+      if (!updateSinglePostCardInPlace(postId)) render();
+    }
+  });
+
+  // Form submissions
+  document.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const commentForm = e.target.closest('[data-comment-form]');
+    if (commentForm) {
+      const postId = commentForm.getAttribute('data-comment-form');
+      const input = commentForm.querySelector('input');
+      const text = input.value.trim();
+      if (!text) return;
+      const res = await api('/api/posts.php?action=comment', { method: 'POST', body: { postId, text } });
+      if (res.ok) {
+        [state.posts, state.searchResults.posts, state.viewingProfilePosts].forEach(arr => {
+          const p = (arr || []).find(x => x.id === postId);
+          if (p) p.comments.push(res.comment);
+        });
+        input.value = '';
+        const list = commentForm.closest('.comment-list');
+        if (list) {
+          list.classList.remove('empty');
+          const row = document.createElement('div');
+          row.className = 'comment-row';
+          row.innerHTML = `
+            <div class="bubble">
+              ${res.comment.userId ? `<button type="button" class="author-link" data-view-user="${esc(res.comment.userId)}"><strong>${esc(res.comment.userName)}</strong></button>` : `<strong>${esc(res.comment.userName)}</strong>`}
+              <span style="color:var(--muted);font-size:11px">${esc(res.comment.time)}</span>
+              <p style="margin:3px 0 0">${esc(res.comment.text)}</p>
+            </div>
+          `;
+          list.insertBefore(row, commentForm);
+          updateSinglePostCardInPlace(postId);
+        } else {
+          render();
+        }
+      } else {
+        toast(res.error || 'Could not post comment');
+      }
+      return;
+    }
+
+    if (e.target.id === 'roomChatForm') {
+      const input = document.getElementById('roomChatInput');
+      const text = input.value.trim();
+      if (!text || !state.activeRoomId) return;
+      const res = await api('/api/social.php?action=room_message', {
+        method: 'POST',
+        body: { roomId: state.activeRoomId, text }
+      });
+      if (res.ok) {
+        input.value = '';
+        await syncRoomState(state.activeRoomId, false);
+        input.focus();
+      } else {
+        toast(res.error || 'Could not send message');
+      }
+      return;
+    }
+
+    if (e.target.id === 'dmForm') {
+      const input = document.getElementById('dmInput');
+      const text = input.value.trim();
+      if (!text) return;
+      const res = await api('/api/social.php?action=send_message', {
+        method: 'POST',
+        body: { peerId: state.activePeerId, text }
+      });
+      if (res.ok) {
+        input.value = '';
+        await loadMessages(state.activePeerId);
+        input.focus();
+      } else {
+        toast(res.error || 'Could not send direct message');
+      }
+      return;
+    }
+
+    if (e.target.id === 'createRoomForm') {
+      const fd = new FormData(e.target);
+      const res = await api('/api/social.php?action=create_room', {
+        method: 'POST',
+        body: {
+          title: fd.get('title'),
+          topic: fd.get('topic'),
+          musicPermission: fd.get('musicPermission') || 'host_only'
+        }
+      });
+      if (res.ok) {
+        state.modal = null;
+        state.activeRoomId = res.room.id;
+        state.route = 'rooms';
+        stopDmPolling();
+        await loadBootstrap();
+        await syncRoomState(state.activeRoomId, true);
+        startRoomPolling();
+      } else {
+        toast(res.error || 'Could not create room');
+      }
+      return;
+    }
+
+    if (e.target.id === 'createStoryForm') {
+      const fd = new FormData(e.target);
+      const res = await api('/api/social.php?action=create_story', {
+        method: 'POST',
+        body: { caption: fd.get('caption') }
+      });
+      if (res.ok) {
+        state.modal = null;
+        toast('Story shared!');
+        await loadBootstrap();
+      } else {
+        toast(res.error || 'Could not share story');
+      }
+      return;
+    }
+
+    if (e.target.id === 'loginForm') {
+      const fd = new FormData(e.target);
+      state.authError = '';
+      const res = await api('/api/auth.php?action=login', {
+        method: 'POST',
+        body: { email: fd.get('email'), password: fd.get('password') }
+      });
+      if (res.ok) {
+        state.loggedOut = false;
+        state.pendingEmail = '';
+        toast('Welcome back!');
+        await loadBootstrap();
+      } else {
+        state.authError = res.error || 'Invalid credentials';
+        render();
+      }
+      return;
+    }
+
+    if (e.target.id === 'registerForm') {
+      const fd = new FormData(e.target);
+      state.authError = '';
+      const res = await api('/api/auth.php?action=register', {
+        method: 'POST',
+        body: {
+          name: fd.get('name'),
+          handle: fd.get('handle'),
+          email: fd.get('email'),
+          password: fd.get('password')
+        }
+      });
+      if (res.ok && res.requiresVerification) {
+        state.pendingEmail = res.email;
+        state.pendingDelivery = res.delivery || 'outbox';
+        toast('Verification code sent!');
+        render();
+      } else {
+        state.authError = res.error || 'Could not register';
+        render();
+      }
+      return;
+    }
+
+    if (e.target.id === 'verifyEmailForm') {
+      const fd = new FormData(e.target);
+      state.authError = '';
+      const res = await api('/api/auth.php?action=verify_email', {
+        method: 'POST',
+        body: { email: state.pendingEmail, code: fd.get('code') }
+      });
+      if (res.ok) {
+        state.loggedOut = false;
+        state.pendingEmail = '';
+        toast('Email verified — welcome to Baithak!');
+        await loadBootstrap();
+      } else {
+        state.authError = res.error || 'Verification failed';
+        render();
+      }
+      return;
+    }
+
+    if (e.target.id === 'profileForm') {
+      const fd = new FormData(e.target);
+      const res = await api('/api/auth.php?action=update_profile', {
+        method: 'POST',
+        body: { name: fd.get('name'), bio: fd.get('bio'), color: fd.get('color') }
+      });
+      if (res.ok) {
+        state.user = res.user;
+        toast('Profile settings saved!');
+        await loadBootstrap();
+      } else {
+        toast(res.error || 'Could not update profile');
+      }
+    }
+  });
+
+  // Inputs & File change handlers
+  let searchTimer = null;
+  document.addEventListener('input', (e) => {
+    if (e.target.id === 'globalSearchInput') {
+      const val = e.target.value;
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => runGlobalSearch(val), 250);
+    } else if (e.target.id === 'spotifyQueryInput') {
+      const q = e.target.value;
+      state.spotifyQuery = q;
+      clearTimeout(spotifyDebounce);
+      if (q.trim().length >= 2) {
+        spotifyDebounce = setTimeout(() => searchSpotify(q), 250);
+      }
+    } else if (e.target.id === 'clipStartInput' && state.selectedTrack) {
+      const maxDur = getTrackDurationSec(state.selectedTrack);
+      let s = Math.max(0, Math.min(maxDur - 3, Number(e.target.value || 0)));
+      let end = Number(state.selectedTrack.endSec ?? Math.min(30, maxDur));
+      if (end < s + 3) end = Math.min(maxDur, s + 3);
+      state.selectedTrack.startSec = s;
+      state.selectedTrack.endSec = end;
+      updateClipUiFromSelectedTrack();
+    } else if (e.target.id === 'clipEndInput' && state.selectedTrack) {
+      const maxDur = getTrackDurationSec(state.selectedTrack);
+      let end = Math.max(3, Math.min(maxDur, Number(e.target.value || 30)));
+      let s = Number(state.selectedTrack.startSec ?? 0);
+      if (s > end - 3) s = Math.max(0, end - 3);
+      state.selectedTrack.startSec = s;
+      state.selectedTrack.endSec = end;
+      updateClipUiFromSelectedTrack();
+    }
+  });
+
+  document.addEventListener('change', (e) => {
+    if (e.target && e.target.id === 'postImageFile') {
+      const file = e.target.files && e.target.files[0];
+      const wrap = document.getElementById('selectedPhotoWrap');
+      if (wrap) {
+        wrap.innerHTML = file ? `<div class="selected-photo-chip">📷 ${esc(file.name)} ready to upload</div>` : '';
+      }
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && state.modal) {
+      state.modal = null;
+      renderModal();
+      return;
+    }
+    if (e.key === 'Enter' && e.target && e.target.id === 'spotifyQueryInput') {
+      e.preventDefault();
+      clearTimeout(spotifyDebounce);
+      searchSpotify(e.target.value);
+      return;
+    }
+    if (e.key === 'Enter' && e.target && e.target.id === 'globalSearchInput') {
+      e.preventDefault();
+      clearTimeout(searchTimer);
+      runGlobalSearch(e.target.value);
+    }
+  });
+
+  loadBootstrap();
+})();

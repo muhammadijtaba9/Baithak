@@ -1,0 +1,6 @@
+.env
+.vercel
+/vendor/
+/storage/
+/public/uploads/
+package-lock.json

@@ -1,0 +1,19 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "version": 2,
+  "functions": {
+    "api/**/*.php": {
+      "runtime": "vercel-php@0.7.4"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/uploads/(.*)",
+      "destination": "/api/media.php?file=$1"
+    },
+    {
+      "source": "/((?!api/|assets/|uploads/).*)",
+      "destination": "/index.html"
+    }
+  ]
+}
