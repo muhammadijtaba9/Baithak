@@ -20,7 +20,8 @@ if ($action === 'disconnect') {
         '$set' => [
             'spotifyLinked' => false,
             'spotifyProduct' => '',
-            'spotifyName' => ''
+            'spotifyName' => '',
+            'spotifyOAuth' => null
         ]
     ]);
     jsonOut([
@@ -34,7 +35,24 @@ if ($action === 'disconnect') {
     ]);
 }
 
-$oauth = $_SESSION['spotify_oauth'] ?? null;
+if ($action === 'mark_free') {
+    requirePost();
+    requireCsrf();
+    $oauth = getSpotifyOAuthSession($user);
+    if (is_array($oauth)) {
+        $oauth['product'] = 'free';
+        $_SESSION['spotify_oauth'] = $oauth;
+        $db->users->updateOne(['_id' => $uid], [
+            '$set' => [
+                'spotifyProduct' => 'free',
+                'spotifyOAuth' => $oauth
+            ]
+        ]);
+    }
+    jsonOut(['ok' => true, 'isPremium' => false, 'product' => 'free']);
+}
+
+$oauth = getSpotifyOAuthSession($user);
 if (!is_array($oauth) || empty($oauth['access_token'])) {
     jsonOut([
         'ok' => true,
@@ -77,12 +95,13 @@ if ($expiresAt <= time() + 60 && !empty($oauth['refresh_token'])) {
             }
             $oauth['expires_at'] = time() + (int)($data['expires_in'] ?? 3600);
             $_SESSION['spotify_oauth'] = $oauth;
+            $db->users->updateOne(['_id' => $uid], ['$set' => ['spotifyOAuth' => $oauth]]);
         }
     }
 }
 
-$product = strtolower((string)($oauth['product'] ?? 'free'));
-$isPremium = ($product === 'premium');
+$product = strtolower((string)($oauth['product'] ?? ''));
+$isPremium = isSpotifyProductPremium($product);
 
 jsonOut([
     'ok' => true,

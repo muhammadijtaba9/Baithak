@@ -69,7 +69,7 @@ $accessToken = (string)$data['access_token'];
 $refreshToken = (string)($data['refresh_token'] ?? '');
 $expiresAt = time() + (int)($data['expires_in'] ?? 3600);
 
-// Fetch user profile to detect Premium vs Free tier
+// Fetch user profile to confirm Spotify access and tier (handling 2026 /v1/me omitting `product`)
 $meCh = curl_init('https://api.spotify.com/v1/me');
 curl_setopt_array($meCh, [
     CURLOPT_RETURNTRANSFER => true,
@@ -78,12 +78,53 @@ curl_setopt_array($meCh, [
     CURLOPT_TIMEOUT => 8
 ]);
 $meRes = curl_exec($meCh);
+$meCode = (int)curl_getinfo($meCh, CURLINFO_HTTP_CODE);
 curl_close($meCh);
+
+if ($meCode === 401 || $meCode === 403) {
+    $errBody = json_decode((string)$meRes, true);
+    $detail = is_array($errBody) ? (string)($errBody['error']['message'] ?? '') : '';
+    $msg = $meCode === 403
+        ? 'Spotify blocked this account (HTTP 403). If your Spotify app is in Development Mode, add this Spotify account under Users & Access in the Spotify Developer Dashboard.'
+        : ('Spotify authorization failed (HTTP ' . $meCode . ($detail !== '' ? ': ' . $detail : '') . ').');
+    header('Location: /?spotify_error=' . rawurlencode($msg));
+    exit;
+}
+
 $me = json_decode((string)$meRes, true);
-$product = strtolower((string)($me['product'] ?? 'free'));
+if (!is_array($me) || $meCode < 200 || $meCode >= 300) {
+    header('Location: /?spotify_error=' . rawurlencode('Could not read your Spotify profile (HTTP ' . $meCode . '). Please try connecting again.'));
+    exit;
+}
+
+$rawProduct = strtolower(trim((string)($me['product'] ?? '')));
+if ($rawProduct === 'free' || $rawProduct === 'open') {
+    $product = 'free';
+} elseif ($rawProduct !== '') {
+    $product = 'premium';
+} else {
+    // Spotify 2026 /v1/me omits `product`; probe playback endpoint — 403 PREMIUM_REQUIRED indicates Free, 200/204 allows SDK check
+    $plCh = curl_init('https://api.spotify.com/v1/me/player');
+    curl_setopt_array($plCh, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_HTTPHEADER => ['Authorization: Bearer ' . $accessToken],
+        CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4,
+        CURLOPT_TIMEOUT => 6
+    ]);
+    $plRes = curl_exec($plCh);
+    $plCode = (int)curl_getinfo($plCh, CURLINFO_HTTP_CODE);
+    curl_close($plCh);
+    $plData = json_decode((string)$plRes, true);
+    $plReason = strtoupper((string)($plData['error']['reason'] ?? ''));
+    if ($plCode === 403 && ($plReason === 'PREMIUM_REQUIRED' || str_contains(strtolower((string)($plData['error']['message'] ?? '')), 'premium'))) {
+        $product = 'free';
+    } else {
+        $product = 'premium';
+    }
+}
 $displayName = trim((string)($me['display_name'] ?? $me['id'] ?? 'Spotify User'));
 
-$_SESSION['spotify_oauth'] = [
+$oauthData = [
     'access_token' => $accessToken,
     'refresh_token' => $refreshToken,
     'expires_at' => $expiresAt,
@@ -91,12 +132,14 @@ $_SESSION['spotify_oauth'] = [
     'display_name' => $displayName,
     'spotify_id' => (string)($me['id'] ?? '')
 ];
+$_SESSION['spotify_oauth'] = $oauthData;
 
 $db->users->updateOne(['_id' => $uid], [
     '$set' => [
         'spotifyLinked' => true,
         'spotifyProduct' => $product,
-        'spotifyName' => $displayName
+        'spotifyName' => $displayName,
+        'spotifyOAuth' => $oauthData
     ]
 ]);
 

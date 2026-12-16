@@ -756,7 +756,9 @@
         });
         spotifyPlayer.addListener('account_error', () => {
           state.spotifyAuth.isPremium = false;
+          state.spotifyAuth.product = 'free';
           spotifySdkReady = false;
+          api('/api/spotify/token.php?action=mark_free', { method: 'POST' }).catch(() => {});
           toast('Spotify Premium required for Web Playback SDK. Using YouTube fallback.');
           resolve(false);
         });
@@ -1224,7 +1226,7 @@
     if (spErrorParam) {
       toast(spErrorParam);
     } else if (spStatusParam === 'connected') {
-      toast(spTierParam === 'premium'
+      toast((spTierParam && spTierParam !== 'free' && spTierParam !== 'open')
         ? 'Spotify Premium linked! Full Spotify playback unlocked.'
         : 'Spotify linked (Free tier — YouTube playback active).');
     }

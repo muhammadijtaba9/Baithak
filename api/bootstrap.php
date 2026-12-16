@@ -245,13 +245,32 @@ function normalizePostImageFocus(string $f): string {
     return in_array($f, ['center', 'top', 'bottom'], true) ? $f : 'center';
 }
 
+function getSpotifyOAuthSession(?array $user = null): ?array {
+    $oauth = $_SESSION['spotify_oauth'] ?? null;
+    if (!is_array($oauth) || empty($oauth['access_token'])) {
+        if ($user && !empty($user['spotifyOAuth']) && is_array($user['spotifyOAuth']) && !empty($user['spotifyOAuth']['access_token'])) {
+            $oauth = $user['spotifyOAuth'];
+            $_SESSION['spotify_oauth'] = $oauth;
+        } else {
+            return null;
+        }
+    }
+    return $oauth;
+}
+
+function isSpotifyProductPremium(string $product): bool {
+    $p = strtolower(trim($product));
+    if ($p === 'free' || $p === 'open') return false;
+    return true;
+}
+
 /**
- * Full safe user object for the currently authenticated user only (never password).
+ * Full safe user object for the currently authenticated user only (never password or raw OAuth tokens).
  */
 function sanitizeUser(array|object|null $u): ?array {
     if ($u === null) return null;
     $arr = normalizeDoc($u);
-    unset($arr['password']);
+    unset($arr['password'], $arr['spotifyOAuth']);
     $arr['isPrivate'] = !empty($arr['isPrivate']);
     $arr['avatarRatio'] = normalizeAvatarRatio((string)($arr['avatarRatio'] ?? 'circle'));
     $arr['followers'] = array_values((array)($arr['followers'] ?? []));

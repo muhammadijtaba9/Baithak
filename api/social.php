@@ -62,14 +62,15 @@ if ($action === 'bootstrap') {
         iterator_to_array($db->notifications->find(['userId' => $uid], ['sort' => ['_id' => -1], 'limit' => 60]))
     );
 
-    $spotifySess = $_SESSION['spotify_oauth'] ?? null;
+    $spotifySess = getSpotifyOAuthSession($user);
     $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
         || strtolower((string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https';
     $host = (string)($_SERVER['HTTP_HOST'] ?? '127.0.0.1:8000');
+    $spProduct = is_array($spotifySess) ? strtolower((string)($spotifySess['product'] ?? '')) : '';
     $spotifyStatus = [
         'connected' => is_array($spotifySess) && !empty($spotifySess['access_token']),
-        'isPremium' => is_array($spotifySess) && strtolower((string)($spotifySess['product'] ?? '')) === 'premium',
-        'product' => is_array($spotifySess) ? strtolower((string)($spotifySess['product'] ?? '')) : '',
+        'isPremium' => is_array($spotifySess) && !empty($spotifySess['access_token']) && isSpotifyProductPremium($spProduct),
+        'product' => $spProduct,
         'displayName' => is_array($spotifySess) ? (string)($spotifySess['display_name'] ?? '') : '',
         'redirectUri' => ($isHttps ? 'https' : 'http') . '://' . $host . '/api/spotify/callback.php'
     ];
