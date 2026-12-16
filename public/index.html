@@ -384,8 +384,8 @@ img{max-width:100%;}
 .post-tags{display:flex; gap:7px; flex-wrap:wrap; margin-bottom:12px;}
 .post-tags span{color:var(--saffron-ink); background:var(--saffron-soft); padding:3px 9px; border-radius:8px; font-size:11.5px; font-weight:700; cursor:pointer;}
 .post-tags span:hover{background:var(--saffron); color:#111A1B;}
-.post-images{display:grid; gap:6px; border-radius:14px; overflow:hidden; margin-bottom:12px;}
-.post-images img{width:100%; max-height:520px; object-fit:cover; display:block;}
+.post-images{display:flex; flex-direction:column; gap:8px; align-items:center; border-radius:14px; overflow:hidden; margin-bottom:12px;}
+.post-images img{max-width:100%; width:auto; height:auto; max-height:580px; border-radius:14px; display:block;}
 
 /* Spotify Track Widget on Posts & Search */
 .spotify-track-card{
@@ -527,10 +527,33 @@ html.modal-open,body.modal-open{overflow:hidden !important; overscroll-behavior:
 .ratio-pill:hover{border-color:var(--teal); color:var(--teal);}
 .ratio-pill.active{background:var(--teal-btn); color:#fff; border-color:var(--teal-btn);}
 .post-preview-box{border:1px solid var(--line-strong); border-radius:14px; padding:12px; background:var(--cream); margin-bottom:12px;}
-.post-preview-stage{border-radius:11px; overflow:hidden; background:#111A1B; margin-top:8px; display:flex; justify-content:center; align-items:center;}
-.post-preview-stage img{width:100%; max-height:260px; object-fit:cover; display:block;}
-.avatar-crop-stage{display:flex; justify-content:center; align-items:center; padding:16px; background:var(--cream); border:1px solid var(--line-strong); border-radius:16px; margin-bottom:14px; min-height:220px;}
-.avatar-crop-stage canvas{max-width:100%; max-height:240px; box-shadow:var(--shadow-sm); background:#111A1B;}
+.free-crop-wrap{display:flex; justify-content:center; align-items:center; background:#0b1112; border-radius:12px; padding:8px; margin-top:8px; overflow:hidden;}
+.free-crop-stage{position:relative; display:inline-block; max-width:100%; line-height:0; user-select:none; touch-action:none; overflow:hidden; border-radius:8px;}
+.free-crop-stage img{max-width:100%; max-height:310px; width:auto; height:auto; display:block; pointer-events:none; user-select:none;}
+.free-crop-box{position:absolute; border:2px solid #fff; box-shadow:0 0 0 9999px rgba(0,0,0,.58); cursor:move; touch-action:none; box-sizing:border-box;}
+.free-crop-grid{position:absolute; inset:0; pointer-events:none; background-image:linear-gradient(to right, rgba(255,255,255,.28) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,.28) 1px, transparent 1px); background-size:33.333% 33.333%;}
+.free-crop-handle{position:absolute; width:24px; height:24px; touch-action:none; z-index:3;}
+.free-crop-handle::after{content:''; position:absolute; background:#fff; border:1.5px solid #111A1B; border-radius:3px; box-shadow:0 1px 4px rgba(0,0,0,.45);}
+.free-crop-handle.nw{left:-12px; top:-12px; cursor:nwse-resize;}
+.free-crop-handle.nw::after{width:12px; height:12px; left:6px; top:6px; border-radius:50%;}
+.free-crop-handle.ne{right:-12px; top:-12px; cursor:nesw-resize;}
+.free-crop-handle.ne::after{width:12px; height:12px; left:6px; top:6px; border-radius:50%;}
+.free-crop-handle.sw{left:-12px; bottom:-12px; cursor:nesw-resize;}
+.free-crop-handle.sw::after{width:12px; height:12px; left:6px; top:6px; border-radius:50%;}
+.free-crop-handle.se{right:-12px; bottom:-12px; cursor:nwse-resize;}
+.free-crop-handle.se::after{width:12px; height:12px; left:6px; top:6px; border-radius:50%;}
+.free-crop-handle.n{left:50%; top:-12px; transform:translateX(-50%); cursor:ns-resize;}
+.free-crop-handle.n::after{width:22px; height:5px; left:1px; top:9px;}
+.free-crop-handle.s{left:50%; bottom:-12px; transform:translateX(-50%); cursor:ns-resize;}
+.free-crop-handle.s::after{width:22px; height:5px; left:1px; top:10px;}
+.free-crop-handle.w{top:50%; left:-12px; transform:translateY(-50%); cursor:ew-resize;}
+.free-crop-handle.w::after{width:5px; height:22px; left:9px; top:1px;}
+.free-crop-handle.e{top:50%; right:-12px; transform:translateY(-50%); cursor:ew-resize;}
+.free-crop-handle.e::after{width:5px; height:22px; left:10px; top:1px;}
+.avatar-crop-stage{display:flex; flex-direction:column; justify-content:center; align-items:center; gap:8px; padding:12px; background:#0b1112; border:1px solid var(--line-strong); border-radius:16px; margin-bottom:14px;}
+.avatar-crop-stage canvas{width:min(300px, 72vw); height:min(300px, 72vw); border-radius:14px; cursor:grab; touch-action:none; display:block;}
+.avatar-crop-stage canvas.dragging{cursor:grabbing;}
+.avatar-crop-hint{font-size:11.5px; color:#cbd5d6;}
 /* Circles Grid (Equal Height + Bottom-Left Join Button) */
 .circles-grid{display:grid; grid-template-columns:repeat(auto-fill,minmax(250px,1fr)); gap:16px; align-items:stretch;}
 .circle-card{display:flex; flex-direction:column; height:100%; margin-bottom:0;}
@@ -686,6 +709,6 @@ html.modal-open,body.modal-open{overflow:hidden !important; overscroll-behavior:
 <script src="https://cdn.jsdelivr.net/npm/lucide@0.263.0/dist/umd/lucide.js"></script>
 <script src="https://www.youtube.com/iframe_api" async></script>
 <script src="https://sdk.scdn.co/player.js" async></script>
-<script src="/assets/js/app.js?v=18"></script>
+<script src="/assets/js/app.js?v=19"></script>
 </body>
 </html>

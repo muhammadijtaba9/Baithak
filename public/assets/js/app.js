@@ -45,8 +45,7 @@
     selectedTrack: null,
     selectedPhotoName: '',
     selectedPhotoPreviewUrl: '',
-    postImageRatio: 'auto',
-    postImageFocus: 'center',
+    postCrop: null,
     avatarCrop: null,
     spotifyResults: [],
     spotifyQuery: '',
@@ -1400,27 +1399,6 @@
 
   // ==================== HTML TEMPLATES ====================
 
-  const AVATAR_RATIOS = [
-    { id: 'circle', label: 'Circle 1:1', w: 1, h: 1, radius: '50%' },
-    { id: '1:1', label: 'Square 1:1', w: 1, h: 1, radius: '20%' },
-    { id: '4:5', label: 'Portrait 4:5', w: 4, h: 5, radius: '18%' },
-    { id: '3:4', label: 'Tall 3:4', w: 3, h: 4, radius: '18%' },
-    { id: '4:3', label: 'Wide 4:3', w: 4, h: 3, radius: '18%' }
-  ];
-
-  const POST_IMAGE_RATIOS = [
-    { id: 'auto', label: 'Auto' },
-    { id: '1:1', label: '1:1' },
-    { id: '4:5', label: '4:5' },
-    { id: '3:4', label: '3:4' },
-    { id: '4:3', label: '4:3' },
-    { id: '16:9', label: '16:9' }
-  ];
-
-  function getAvatarRatioSpec(ratio = 'circle') {
-    return AVATAR_RATIOS.find(x => x.id === ratio) || AVATAR_RATIOS[0];
-  }
-
   function resolveAvatar(userId, fallback = '') {
     if (userId && state.user && state.user.id === userId) return safeUrl(state.user.avatar || '');
     if (userId) {
@@ -1431,12 +1409,7 @@
   }
 
   function resolveAvatarRatio(userId, fallbackRatio = 'circle') {
-    if (userId && state.user && state.user.id === userId) return state.user.avatarRatio || 'circle';
-    if (userId) {
-      const u = (state.users || []).find(x => x.id === userId);
-      if (u && u.avatarRatio) return u.avatarRatio;
-    }
-    return fallbackRatio || 'circle';
+    return 'circle';
   }
 
   function syncLocalUser(updatedUser) {
@@ -1449,7 +1422,6 @@
         p.authorName = updatedUser.name;
         p.authorColor = updatedUser.color;
         p.authorAvatar = updatedUser.avatar || '';
-        p.authorAvatarRatio = updatedUser.avatarRatio || 'circle';
       }
     });
     (state.stories || []).forEach(s => {
@@ -1457,107 +1429,189 @@
         s.userName = updatedUser.name;
         s.userColor = updatedUser.color;
         s.userAvatar = updatedUser.avatar || '';
-        s.userAvatarRatio = updatedUser.avatarRatio || 'circle';
       }
     });
   }
 
-  function avatarHtml(name, color = '#0E8A8C', size = 40, avatar = '', ratio = 'circle') {
+  function avatarHtml(name, color = '#0E8A8C', size = 40, avatar = '') {
     const init = (name || 'B').trim().charAt(0).toUpperCase();
     const safeColor = /^#[0-9a-fA-F]{3,8}$/.test(color || '') ? color : '#0E8A8C';
     const url = safeUrl(avatar);
-    const spec = getAvatarRatioSpec(ratio);
-    const w = spec.w > spec.h ? Math.round(size * spec.w / spec.h) : size;
-    const h = spec.h > spec.w ? Math.round(size * spec.h / spec.w) : size;
-    const style = `width:${w}px;height:${h}px;border-radius:${spec.radius};font-size:${Math.round(size * 0.35)}px;background:${safeColor}`;
+    const style = `width:${size}px;height:${size}px;border-radius:50%;font-size:${Math.round(size * 0.35)}px;background:${safeColor}`;
     if (url) {
       return `<div class="avatar avatar-${size}" style="${style}"><img src="${esc(url)}" alt="${esc(name || 'Avatar')}"></div>`;
     }
     return `<div class="avatar avatar-${size}" style="${style}">${esc(init)}</div>`;
   }
 
-  function postImageStyle(ratio = 'auto', focus = 'center') {
-    const safeFocus = ['center', 'top', 'bottom'].includes(focus) ? focus : 'center';
-    const allowed = ['1:1', '4:5', '4:3', '16:9', '3:4'];
-    if (allowed.includes(ratio)) {
-      return `aspect-ratio:${ratio.replace(':', ' / ')};width:100%;object-fit:cover;object-position:${safeFocus};max-height:560px;`;
-    }
-    return `width:100%;height:auto;max-height:500px;object-fit:cover;object-position:${safeFocus};`;
-  }
-
   function clearComposerPhotoState() {
-    if (state.selectedPhotoPreviewUrl) {
-      try { URL.revokeObjectURL(state.selectedPhotoPreviewUrl); } catch (_) {}
+    if (state.postCrop && state.postCrop.objectUrl) {
+      try { URL.revokeObjectURL(state.postCrop.objectUrl); } catch (_) {}
     }
+    state.postCrop = null;
     state.selectedPhotoPreviewUrl = '';
     state.selectedPhotoName = '';
-    state.postImageRatio = 'auto';
-    state.postImageFocus = 'center';
+  }
+
+  function formatPostCropSummary(pc) {
+    if (!pc || !pc.crop) return '';
+    const c = pc.crop;
+    const isFull = c.x <= 0.004 && c.y <= 0.004 && c.w >= 0.996 && c.h >= 0.996;
+    const pw = Math.max(1, Math.round(c.w * pc.naturalW));
+    const ph = Math.max(1, Math.round(c.h * pc.naturalH));
+    return isFull ? `Original (${pw} × ${ph})` : `Crop: ${pw} × ${ph} px`;
+  }
+
+  function updateFreeCropBoxDom() {
+    const pc = state.postCrop;
+    const box = document.getElementById('freeCropBox');
+    if (!pc || !box) return;
+    const c = pc.crop;
+    box.style.left = `${(c.x * 100).toFixed(3)}%`;
+    box.style.top = `${(c.y * 100).toFixed(3)}%`;
+    box.style.width = `${(c.w * 100).toFixed(3)}%`;
+    box.style.height = `${(c.h * 100).toFixed(3)}%`;
+    const badge = document.getElementById('postCropSizeBadge');
+    if (badge) badge.textContent = formatPostCropSummary(pc);
+    const resetBtn = document.getElementById('resetPostCropBtn');
+    if (resetBtn) {
+      const isFull = c.x <= 0.004 && c.y <= 0.004 && c.w >= 0.996 && c.h >= 0.996;
+      resetBtn.classList.toggle('hidden', isFull);
+    }
   }
 
   function renderComposerPhotoPreview() {
     const wrap = document.getElementById('selectedPhotoWrap');
     if (!wrap) return;
-    if (!state.selectedPhotoPreviewUrl) {
+    const pc = state.postCrop;
+    if (!pc || !pc.objectUrl) {
       wrap.innerHTML = '';
       return;
     }
-    const r = state.postImageRatio || 'auto';
-    const f = state.postImageFocus || 'center';
+    const c = pc.crop || { x: 0, y: 0, w: 1, h: 1 };
+    const isFull = c.x <= 0.004 && c.y <= 0.004 && c.w >= 0.996 && c.h >= 0.996;
     wrap.innerHTML = `
       <div class="post-preview-box">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap">
-          <div class="selected-photo-chip" style="margin-bottom:0">📷 ${esc(state.selectedPhotoName || 'Selected photo')}</div>
-          <button type="button" class="btn btn-sm btn-outline" id="clearPostPhotoBtn">Remove</button>
-        </div>
-        <div style="font-size:11.5px;font-weight:700;color:var(--muted);margin-bottom:6px">Post Ratio</div>
-        <div class="ratio-pills" style="margin-bottom:8px">
-          ${POST_IMAGE_RATIOS.map(opt => `
-            <button type="button" class="ratio-pill ${r === opt.id ? 'active' : ''}" data-post-ratio="${opt.id}">${esc(opt.label)}</button>
-          `).join('')}
-        </div>
-        ${r !== 'auto' ? `
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px">
-            <span style="font-size:11.5px;font-weight:700;color:var(--muted)">Framing:</span>
-            ${['center', 'top', 'bottom'].map(pos => `
-              <button type="button" class="ratio-pill ${f === pos ? 'active' : ''}" data-post-focus="${pos}">${pos[0].toUpperCase() + pos.slice(1)}</button>
-            `).join('')}
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <div class="selected-photo-chip" style="margin-bottom:0">📷 ${esc(state.selectedPhotoName || 'Selected photo')}</div>
+            <span id="postCropSizeBadge" style="font-size:11.5px;font-weight:700;color:var(--muted)">${esc(formatPostCropSummary(pc))}</span>
           </div>
-        ` : ''}
-        <div class="post-preview-stage">
-          <img src="${esc(state.selectedPhotoPreviewUrl)}" alt="Post preview" style="${postImageStyle(r, f)}max-height:260px;">
+          <div style="display:flex;gap:6px;align-items:center">
+            <button type="button" class="btn btn-sm btn-outline ${isFull ? 'hidden' : ''}" id="resetPostCropBtn">Reset</button>
+            <button type="button" class="btn btn-sm btn-outline" id="clearPostPhotoBtn">Remove</button>
+          </div>
+        </div>
+        <div style="font-size:11px;color:var(--muted);margin-top:6px">Drag any corner or edge freely to crop what you want to post</div>
+        <div class="free-crop-wrap">
+          <div class="free-crop-stage" id="freeCropStage">
+            <img id="freeCropImg" src="${esc(pc.objectUrl)}" alt="Post preview" draggable="false">
+            <div class="free-crop-box" id="freeCropBox" data-crop-handle="move" style="left:${(c.x * 100).toFixed(3)}%;top:${(c.y * 100).toFixed(3)}%;width:${(c.w * 100).toFixed(3)}%;height:${(c.h * 100).toFixed(3)}%;">
+              <div class="free-crop-grid"></div>
+              <span class="free-crop-handle nw" data-crop-handle="nw"></span>
+              <span class="free-crop-handle ne" data-crop-handle="ne"></span>
+              <span class="free-crop-handle sw" data-crop-handle="sw"></span>
+              <span class="free-crop-handle se" data-crop-handle="se"></span>
+              <span class="free-crop-handle n" data-crop-handle="n"></span>
+              <span class="free-crop-handle s" data-crop-handle="s"></span>
+              <span class="free-crop-handle w" data-crop-handle="w"></span>
+              <span class="free-crop-handle e" data-crop-handle="e"></span>
+            </div>
+          </div>
         </div>
       </div>
     `;
+  }
+
+  function getAvatarCropGeometry(c, stageSize = 600, circleDiam = 480) {
+    const img = c.imgEl;
+    const iw = img.naturalWidth || img.width || stageSize;
+    const ih = img.naturalHeight || img.height || stageSize;
+    const r = circleDiam / 2;
+    const coverScale = Math.max(circleDiam / iw, circleDiam / ih);
+    const scale = coverScale * Math.max(1, Number(c.zoom || 1));
+    const dw = iw * scale;
+    const dh = ih * scale;
+    const maxPanX = Math.max(0, dw / 2 - r);
+    const maxPanY = Math.max(0, dh / 2 - r);
+    c.panX = Math.max(-maxPanX, Math.min(maxPanX, Number(c.panX || 0)));
+    c.panY = Math.max(-maxPanY, Math.min(maxPanY, Number(c.panY || 0)));
+    const cx = stageSize / 2;
+    const cy = stageSize / 2;
+    const dx = cx - dw / 2 + c.panX;
+    const dy = cy - dh / 2 + c.panY;
+    return { img, cx, cy, r, dw, dh, dx, dy, stageSize, circleDiam };
   }
 
   function drawAvatarCropCanvas() {
     const c = state.avatarCrop;
     const canvas = document.getElementById('avatarCropCanvas');
     if (!c || !canvas || !c.imgEl) return;
-    const spec = getAvatarRatioSpec(c.ratio);
-    const outW = 480;
-    const outH = Math.round(outW * spec.h / spec.w);
-    canvas.width = outW;
-    canvas.height = outH;
-    canvas.style.borderRadius = spec.radius;
-
+    const size = 600;
+    const diam = 480;
+    canvas.width = size;
+    canvas.height = size;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    const img = c.imgEl;
-    const iw = img.naturalWidth || img.width || outW;
-    const ih = img.naturalHeight || img.height || outH;
-    const coverScale = Math.max(outW / iw, outH / ih);
-    const scale = coverScale * Number(c.zoom || 1);
-    const dw = iw * scale;
-    const dh = ih * scale;
-    const maxShiftX = Math.max(0, dw - outW);
-    const maxShiftY = Math.max(0, dh - outH);
-    const dx = -maxShiftX * (Number(c.offsetX ?? 50) / 100);
-    const dy = -maxShiftY * (Number(c.offsetY ?? 50) / 100);
 
-    ctx.clearRect(0, 0, outW, outH);
-    ctx.drawImage(img, dx, dy, dw, dh);
+    const g = getAvatarCropGeometry(c, size, diam);
+    ctx.clearRect(0, 0, size, size);
+    ctx.fillStyle = '#0b1112';
+    ctx.fillRect(0, 0, size, size);
+    ctx.drawImage(g.img, g.dx, g.dy, g.dw, g.dh);
+
+    // Facebook / WhatsApp style dark overlay outside bright circular crop window
+    ctx.save();
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.58)';
+    ctx.beginPath();
+    ctx.rect(0, 0, size, size);
+    ctx.arc(g.cx, g.cy, g.r, 0, Math.PI * 2, true);
+    ctx.fill('evenodd');
+    ctx.restore();
+
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(g.cx, g.cy, g.r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  async function renderCroppedPostBlob(pc) {
+    const c = pc.crop || { x: 0, y: 0, w: 1, h: 1 };
+    const sx = Math.max(0, Math.round(c.x * pc.naturalW));
+    const sy = Math.max(0, Math.round(c.y * pc.naturalH));
+    const sw = Math.max(1, Math.min(pc.naturalW - sx, Math.round(c.w * pc.naturalW)));
+    const sh = Math.max(1, Math.min(pc.naturalH - sy, Math.round(c.h * pc.naturalH)));
+    const maxDim = 1600;
+    const scale = Math.min(1, maxDim / Math.max(sw, sh));
+    const outW = Math.max(1, Math.round(sw * scale));
+    const outH = Math.max(1, Math.round(sh * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = outW;
+    canvas.height = outH;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(pc.imgEl, sx, sy, sw, sh, 0, 0, outW, outH);
+    return new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.92));
+  }
+
+  function renderCroppedAvatarBlob(c) {
+    const g = getAvatarCropGeometry(c, 600, 480);
+    const outS = 512;
+    const factor = outS / g.circleDiam;
+    const canvas = document.createElement('canvas');
+    canvas.width = outS;
+    canvas.height = outS;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(
+      g.img,
+      (g.dx - (g.cx - g.r)) * factor,
+      (g.dy - (g.cy - g.r)) * factor,
+      g.dw * factor,
+      g.dh * factor
+    );
+    return new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.92));
   }
 
   function closeActiveModal() {
@@ -1657,7 +1711,7 @@
           </div>
         </div>
         <div class="post-copy">${esc(p.text)}</div>
-        ${(p.images && p.images.length) ? `<div class="post-images">${p.images.map(img => safeUrl(img) ? `<img src="${esc(safeUrl(img))}" alt="" style="${postImageStyle(p.imageRatio, p.imageFocus)}">` : '').join('')}</div>` : ''}
+        ${(p.images && p.images.length) ? `<div class="post-images">${p.images.map(img => safeUrl(img) ? `<img src="${esc(safeUrl(img))}" alt="">` : '').join('')}</div>` : ''}
         ${p.track ? renderTrackCard(p.track, false) : ''}
         ${(p.tags && p.tags.length) ? `<div class="post-tags">${p.tags.map(t => `<span data-tag="${esc(t)}">#${esc(t)}</span>`).join('')}</div>` : ''}
         <div class="post-actions">
@@ -2762,14 +2816,6 @@
                 ${u.avatar ? `<button type="button" class="btn btn-sm btn-outline" id="openAdjustAvatarBtn">Adjust / Crop</button>` : ''}
                 ${u.avatar ? `<button type="button" class="btn btn-sm btn-outline" id="removeAvatarBtn" style="color:var(--danger)">Remove Photo</button>` : ''}
               </div>
-              <div style="margin-top:10px">
-                <div style="font-size:11.5px;font-weight:700;color:var(--muted);margin-bottom:6px">Profile Picture Ratio</div>
-                <div class="ratio-pills">
-                  ${AVATAR_RATIOS.map(opt => `
-                    <button type="button" class="ratio-pill ${(u.avatarRatio || 'circle') === opt.id ? 'active' : ''}" data-set-avatar-ratio="${opt.id}">${esc(opt.label)}</button>
-                  `).join('')}
-                </div>
-              </div>
             </div>
           </div>
           <form id="profileForm">
@@ -3352,39 +3398,25 @@
       const ac = state.avatarCrop;
       wrap.innerHTML = `
         <div class="modal-backdrop" id="closeModalBackdrop">
-          <div class="modal" style="width:min(460px,100%)">
+          <div class="modal" style="width:min(440px,100%)">
             <div class="modal-head">
-              <h2>Adjust Profile Picture & Ratio</h2>
+              <h2>Crop Profile Picture</h2>
               <button type="button" class="icon-btn" id="closeModalBtn" title="Close">✕</button>
             </div>
             <div class="avatar-crop-stage">
               <canvas id="avatarCropCanvas"></canvas>
+              <div class="avatar-crop-hint">Drag photo to reposition • Pinch/scroll or use Zoom slider</div>
             </div>
-            <div class="field">
-              <label>Profile Picture Ratio</label>
-              <div class="ratio-pills">
-                ${AVATAR_RATIOS.map(opt => `
-                  <button type="button" class="ratio-pill ${ac.ratio === opt.id ? 'active' : ''}" data-crop-avatar-ratio="${opt.id}">${esc(opt.label)}</button>
-                `).join('')}
-              </div>
+            <div class="clip-slider-col" style="margin-bottom:14px">
+              <label><span>Zoom</span><span id="cropZoomLabel">${Number(ac.zoom || 1).toFixed(1)}x</span></label>
+              <input type="range" id="avatarZoomInput" min="1" max="3.5" step="0.05" value="${Number(ac.zoom || 1)}">
             </div>
-            <div class="clip-sliders" style="margin-bottom:14px">
-              <div class="clip-slider-col">
-                <label><span>Zoom</span><span id="cropZoomLabel">${Number(ac.zoom || 1).toFixed(1)}x</span></label>
-                <input type="range" id="avatarZoomInput" min="1" max="2.5" step="0.1" value="${Number(ac.zoom || 1)}">
+            <div style="display:flex;gap:10px;justify-content:space-between;align-items:center;flex-wrap:wrap">
+              <button type="button" class="btn btn-sm btn-outline" id="resetAvatarCropBtn">Reset</button>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button type="button" class="btn btn-sm btn-outline" id="closeModalBtn2">Cancel</button>
+                <button type="button" class="btn btn-sm btn-teal" id="saveAvatarCropBtn">Save Profile Photo</button>
               </div>
-              <div class="clip-slider-col">
-                <label><span>Horizontal</span><span id="cropXLabel">${Math.round(Number(ac.offsetX ?? 50))}%</span></label>
-                <input type="range" id="avatarOffsetXInput" min="0" max="100" step="1" value="${Math.round(Number(ac.offsetX ?? 50))}">
-              </div>
-              <div class="clip-slider-col" style="grid-column:1 / -1">
-                <label><span>Vertical Framing</span><span id="cropYLabel">${Math.round(Number(ac.offsetY ?? 50))}%</span></label>
-                <input type="range" id="avatarOffsetYInput" min="0" max="100" step="1" value="${Math.round(Number(ac.offsetY ?? 50))}">
-              </div>
-            </div>
-            <div style="display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap">
-              <button type="button" class="btn btn-sm btn-outline" id="closeModalBtn2">Cancel</button>
-              <button type="button" class="btn btn-sm btn-teal" id="saveAvatarCropBtn">Save Profile Photo</button>
             </div>
           </div>
         </div>
@@ -4353,34 +4385,14 @@
       return;
     }
 
-    const avatarRatioBtn = e.target.closest('[data-set-avatar-ratio]');
-    if (avatarRatioBtn) {
-      const ratio = avatarRatioBtn.getAttribute('data-set-avatar-ratio');
-      const res = await api('/api/auth.php?action=update_profile', {
-        method: 'POST',
-        body: { avatarRatio: ratio }
-      });
-      if (res.ok && res.user) {
-        syncLocalUser(res.user);
-        toast('Profile picture ratio updated!');
-        render();
-      } else {
-        toast(res.error || 'Could not update ratio');
-      }
-      return;
-    }
-
     if (e.target.closest('#openAdjustAvatarBtn') && state.user && state.user.avatar) {
       const img = new Image();
       img.onload = () => {
         state.avatarCrop = {
-          srcUrl: safeUrl(state.user.avatar),
-          file: null,
           imgEl: img,
-          ratio: state.user.avatarRatio || 'circle',
           zoom: 1,
-          offsetX: 50,
-          offsetY: 50
+          panX: 0,
+          panY: 0
         };
         state.modal = 'avatar_crop';
         renderModal();
@@ -4390,12 +4402,14 @@
       return;
     }
 
-    const cropRatioBtn = e.target.closest('[data-crop-avatar-ratio]');
-    if (cropRatioBtn && state.avatarCrop) {
-      state.avatarCrop.ratio = cropRatioBtn.getAttribute('data-crop-avatar-ratio');
-      document.querySelectorAll('[data-crop-avatar-ratio]').forEach(b => {
-        b.classList.toggle('active', b === cropRatioBtn);
-      });
+    if (e.target.closest('#resetAvatarCropBtn') && state.avatarCrop) {
+      state.avatarCrop.zoom = 1;
+      state.avatarCrop.panX = 0;
+      state.avatarCrop.panY = 0;
+      const zIn = document.getElementById('avatarZoomInput');
+      const zLbl = document.getElementById('cropZoomLabel');
+      if (zIn) zIn.value = '1';
+      if (zLbl) zLbl.textContent = '1.0x';
       drawAvatarCropCanvas();
       return;
     }
@@ -4407,13 +4421,10 @@
 
     if (e.target.closest('#saveAvatarCropBtn') && state.avatarCrop) {
       const btn = e.target.closest('#saveAvatarCropBtn');
-      const canvas = document.getElementById('avatarCropCanvas');
-      if (!canvas) return;
       btn.disabled = true;
       btn.textContent = 'Saving…';
       try {
-        drawAvatarCropCanvas();
-        const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.92));
+        const blob = await renderCroppedAvatarBlob(state.avatarCrop);
         if (!blob) {
           toast('Could not process cropped image');
           return;
@@ -4427,7 +4438,7 @@
         }
         const res = await api('/api/auth.php?action=update_profile', {
           method: 'POST',
-          body: { avatar: up.url, avatarRatio: state.avatarCrop.ratio || 'circle' }
+          body: { avatar: up.url, avatarRatio: 'circle' }
         });
         if (res.ok && res.user) {
           syncLocalUser(res.user);
@@ -4436,7 +4447,7 @@
           }
           state.avatarCrop = null;
           state.modal = null;
-          toast('Profile picture & ratio saved!');
+          toast('Profile picture updated!');
           render();
         } else {
           toast(res.error || 'Could not save profile picture');
@@ -4448,17 +4459,9 @@
       return;
     }
 
-    const postRatioBtn = e.target.closest('[data-post-ratio]');
-    if (postRatioBtn) {
-      state.postImageRatio = postRatioBtn.getAttribute('data-post-ratio') || 'auto';
-      renderComposerPhotoPreview();
-      return;
-    }
-
-    const postFocusBtn = e.target.closest('[data-post-focus]');
-    if (postFocusBtn) {
-      state.postImageFocus = postFocusBtn.getAttribute('data-post-focus') || 'center';
-      renderComposerPhotoPreview();
+    if (e.target.closest('#resetPostCropBtn') && state.postCrop) {
+      state.postCrop.crop = { x: 0, y: 0, w: 1, h: 1 };
+      updateFreeCropBoxDom();
       return;
     }
 
@@ -4512,7 +4515,12 @@
       return;
     }
 
-    if (e.target.id === 'closeModalBackdrop' || e.target.closest('#closeModalBtn, #cancelLogoutModalBtn')) {
+    if (e.target.id === 'closeModalBackdrop') {
+      if (justFinishedCropDrag) return;
+      closeActiveModal();
+      return;
+    }
+    if (e.target.closest('#closeModalBtn, #cancelLogoutModalBtn')) {
       closeActiveModal();
       return;
     }
@@ -4592,7 +4600,7 @@
       }
       state.selectedTrack.source = src;
       renderSpotifyModalParts();
-      if (!isRoomQueue) renderComposerPhotoPreview();
+      if (state.modal !== 'room_spotify') renderComposerPhotoPreview();
       return;
     }
 
@@ -4609,7 +4617,7 @@
         endSec: state.modal === 'room_spotify' ? null : Math.min(30, maxDur)
       };
       renderSpotifyModalParts();
-      if (!isRoomQueue) renderComposerPhotoPreview();
+      if (state.modal !== 'room_spotify') renderComposerPhotoPreview();
 
       // Background-resolve full YouTube + preview URL so clip preview/duration is ready
       const pickedId = baseTrack.id;
@@ -4640,7 +4648,28 @@
       if (btn) btn.disabled = true;
       try {
         let images = [];
-        if (fileInput && fileInput.files && fileInput.files[0]) {
+        const pc = state.postCrop;
+        if (pc && pc.imgEl) {
+          const c = pc.crop || { x: 0, y: 0, w: 1, h: 1 };
+          const isCropped = c.x > 0.004 || c.y > 0.004 || c.w < 0.996 || c.h < 0.996;
+          const fd = new FormData();
+          if (isCropped) {
+            const croppedBlob = await renderCroppedPostBlob(pc);
+            if (!croppedBlob) {
+              toast('Could not process cropped photo');
+              return;
+            }
+            fd.append('file', croppedBlob, 'post-cropped.jpg');
+          } else if (pc.file) {
+            fd.append('file', pc.file);
+          }
+          const up = await api('/api/social.php?action=upload', { method: 'POST', body: fd });
+          if (!up.ok || !up.url) {
+            toast(up.error || 'Image upload failed');
+            return;
+          }
+          images.push(up.url);
+        } else if (fileInput && fileInput.files && fileInput.files[0]) {
           const fd = new FormData();
           fd.append('file', fileInput.files[0]);
           const up = await api('/api/social.php?action=upload', { method: 'POST', body: fd });
@@ -4665,8 +4694,8 @@
             circle,
             track: trackToPost,
             images,
-            imageRatio: state.postImageRatio || 'auto',
-            imageFocus: state.postImageFocus || 'center'
+            imageRatio: 'auto',
+            imageFocus: 'center'
           }
         });
         if (res.ok) {
@@ -5602,18 +5631,123 @@
       const lbl = document.getElementById('cropZoomLabel');
       if (lbl) lbl.textContent = `${state.avatarCrop.zoom.toFixed(1)}x`;
       drawAvatarCropCanvas();
-    } else if (e.target.id === 'avatarOffsetXInput' && state.avatarCrop) {
-      state.avatarCrop.offsetX = Number(e.target.value ?? 50);
-      const lbl = document.getElementById('cropXLabel');
-      if (lbl) lbl.textContent = `${Math.round(state.avatarCrop.offsetX)}%`;
-      drawAvatarCropCanvas();
-    } else if (e.target.id === 'avatarOffsetYInput' && state.avatarCrop) {
-      state.avatarCrop.offsetY = Number(e.target.value ?? 50);
-      const lbl = document.getElementById('cropYLabel');
-      if (lbl) lbl.textContent = `${Math.round(state.avatarCrop.offsetY)}%`;
-      drawAvatarCropCanvas();
     }
   });
+
+  // Pointer drag & wheel interactions for Avatar Cropper (Facebook/WhatsApp style) and Free-Hand Post Cropper
+  let activeCropDrag = null;
+  let justFinishedCropDrag = false;
+
+  document.addEventListener('pointerdown', (e) => {
+    const avCanvas = e.target.closest('#avatarCropCanvas');
+    if (avCanvas && state.avatarCrop) {
+      e.preventDefault();
+      avCanvas.classList.add('dragging');
+      activeCropDrag = {
+        kind: 'avatar',
+        el: avCanvas,
+        startX: e.clientX,
+        startY: e.clientY,
+        origPanX: Number(state.avatarCrop.panX || 0),
+        origPanY: Number(state.avatarCrop.panY || 0),
+        rect: avCanvas.getBoundingClientRect()
+      };
+      if (avCanvas.setPointerCapture && e.pointerId != null) {
+        try { avCanvas.setPointerCapture(e.pointerId); } catch (_) {}
+      }
+      return;
+    }
+
+    const handleEl = e.target.closest('#freeCropStage [data-crop-handle]');
+    const stageEl = document.getElementById('freeCropStage');
+    if (handleEl && stageEl && state.postCrop) {
+      e.preventDefault();
+      const handle = handleEl.getAttribute('data-crop-handle') || 'move';
+      activeCropDrag = {
+        kind: 'post',
+        el: handleEl,
+        handle,
+        startX: e.clientX,
+        startY: e.clientY,
+        origCrop: { ...(state.postCrop.crop || { x: 0, y: 0, w: 1, h: 1 }) },
+        rect: stageEl.getBoundingClientRect()
+      };
+      if (handleEl.setPointerCapture && e.pointerId != null) {
+        try { handleEl.setPointerCapture(e.pointerId); } catch (_) {}
+      }
+    }
+  });
+
+  document.addEventListener('pointermove', (e) => {
+    if (!activeCropDrag) return;
+    if (activeCropDrag.kind === 'avatar' && state.avatarCrop) {
+      const r = activeCropDrag.rect;
+      if (!r || !r.width) return;
+      const scaleFactor = 600 / r.width;
+      state.avatarCrop.panX = activeCropDrag.origPanX + (e.clientX - activeCropDrag.startX) * scaleFactor;
+      state.avatarCrop.panY = activeCropDrag.origPanY + (e.clientY - activeCropDrag.startY) * scaleFactor;
+      drawAvatarCropCanvas();
+      return;
+    }
+
+    if (activeCropDrag.kind === 'post' && state.postCrop) {
+      const r = activeCropDrag.rect;
+      if (!r || !r.width || !r.height) return;
+      const dx = (e.clientX - activeCropDrag.startX) / r.width;
+      const dy = (e.clientY - activeCropDrag.startY) / r.height;
+      const o = activeCropDrag.origCrop;
+      const h = activeCropDrag.handle;
+      const minF = 0.08;
+
+      if (h === 'move') {
+        const nx = Math.max(0, Math.min(1 - o.w, o.x + dx));
+        const ny = Math.max(0, Math.min(1 - o.h, o.y + dy));
+        state.postCrop.crop = { x: nx, y: ny, w: o.w, h: o.h };
+      } else {
+        let left = o.x;
+        let top = o.y;
+        let right = o.x + o.w;
+        let bottom = o.y + o.h;
+        if (h.includes('w')) left = Math.max(0, Math.min(right - minF, o.x + dx));
+        if (h.includes('e')) right = Math.min(1, Math.max(left + minF, o.x + o.w + dx));
+        if (h.includes('n')) top = Math.max(0, Math.min(bottom - minF, o.y + dy));
+        if (h.includes('s')) bottom = Math.min(1, Math.max(top + minF, o.y + o.h + dy));
+        state.postCrop.crop = { x: left, y: top, w: right - left, h: bottom - top };
+      }
+      updateFreeCropBoxDom();
+    }
+  });
+
+  function stopActiveCropDrag(e) {
+    if (!activeCropDrag) return;
+    if (activeCropDrag.kind === 'avatar' && activeCropDrag.el) {
+      activeCropDrag.el.classList.remove('dragging');
+    }
+    if (activeCropDrag.el && activeCropDrag.el.releasePointerCapture && e && e.pointerId != null) {
+      try { activeCropDrag.el.releasePointerCapture(e.pointerId); } catch (_) {}
+    }
+    activeCropDrag = null;
+    justFinishedCropDrag = true;
+    setTimeout(() => { justFinishedCropDrag = false; }, 140);
+  }
+
+  document.addEventListener('pointerup', stopActiveCropDrag);
+  document.addEventListener('pointercancel', stopActiveCropDrag);
+
+  document.addEventListener('wheel', (e) => {
+    const avCanvas = e.target.closest('#avatarCropCanvas');
+    if (avCanvas && state.avatarCrop) {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 0.1 : -0.1;
+      const nextZoom = Math.max(1, Math.min(3.5, Number(state.avatarCrop.zoom || 1) + delta));
+      state.avatarCrop.zoom = nextZoom;
+      const zIn = document.getElementById('avatarZoomInput');
+      const zLbl = document.getElementById('cropZoomLabel');
+      if (zIn) zIn.value = String(nextZoom);
+      if (zLbl) zLbl.textContent = `${nextZoom.toFixed(1)}x`;
+      drawAvatarCropCanvas();
+    }
+  }, { passive: false });
 
   document.addEventListener('change', async (e) => {
     if (e.target && e.target.id === 'postImageFile') {
@@ -5623,10 +5757,27 @@
         renderComposerPhotoPreview();
         return;
       }
-      clearComposerPhotoState();
-      state.selectedPhotoName = file.name;
-      state.selectedPhotoPreviewUrl = URL.createObjectURL(file);
-      renderComposerPhotoPreview();
+      const objUrl = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        clearComposerPhotoState();
+        state.selectedPhotoName = file.name;
+        state.selectedPhotoPreviewUrl = objUrl;
+        state.postCrop = {
+          objectUrl: objUrl,
+          file,
+          imgEl: img,
+          naturalW: img.naturalWidth || img.width || 1,
+          naturalH: img.naturalHeight || img.height || 1,
+          crop: { x: 0, y: 0, w: 1, h: 1 }
+        };
+        renderComposerPhotoPreview();
+      };
+      img.onerror = () => {
+        try { URL.revokeObjectURL(objUrl); } catch (_) {}
+        toast('Could not load selected photo');
+      };
+      img.src = objUrl;
     } else if (e.target && e.target.id === 'profileAvatarFile') {
       const file = e.target.files && e.target.files[0];
       if (!file) return;
@@ -5638,12 +5789,10 @@
         }
         state.avatarCrop = {
           objectUrl: objUrl,
-          srcUrl: objUrl,
           imgEl: img,
-          ratio: (state.user && state.user.avatarRatio) || 'circle',
           zoom: 1,
-          offsetX: 50,
-          offsetY: 50
+          panX: 0,
+          panY: 0
         };
         state.modal = 'avatar_crop';
         renderModal();
