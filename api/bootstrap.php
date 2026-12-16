@@ -230,6 +230,21 @@ function normalizeDoc(array|object $doc): array {
     return $arr;
 }
 
+function normalizeAvatarRatio(string $r): string {
+    $r = trim($r);
+    return in_array($r, ['circle', '1:1', '4:5', '3:4', '4:3'], true) ? $r : 'circle';
+}
+
+function normalizePostImageRatio(string $r): string {
+    $r = trim($r);
+    return in_array($r, ['auto', '1:1', '4:5', '4:3', '16:9', '3:4'], true) ? $r : 'auto';
+}
+
+function normalizePostImageFocus(string $f): string {
+    $f = strtolower(trim($f));
+    return in_array($f, ['center', 'top', 'bottom'], true) ? $f : 'center';
+}
+
 /**
  * Full safe user object for the currently authenticated user only (never password).
  */
@@ -238,6 +253,7 @@ function sanitizeUser(array|object|null $u): ?array {
     $arr = normalizeDoc($u);
     unset($arr['password']);
     $arr['isPrivate'] = !empty($arr['isPrivate']);
+    $arr['avatarRatio'] = normalizeAvatarRatio((string)($arr['avatarRatio'] ?? 'circle'));
     $arr['followers'] = array_values((array)($arr['followers'] ?? []));
     $arr['following'] = array_values((array)($arr['following'] ?? []));
     $arr['followRequests'] = array_values((array)($arr['followRequests'] ?? []));
@@ -263,6 +279,7 @@ function sanitizePublicUser(array|object|null $u, string $viewerId = ''): ?array
         'bio' => (string)($arr['bio'] ?? ''),
         'color' => (string)($arr['color'] ?? '#0E8A8C'),
         'avatar' => (string)($arr['avatar'] ?? ''),
+        'avatarRatio' => normalizeAvatarRatio((string)($arr['avatarRatio'] ?? 'circle')),
         'verified' => (bool)($arr['verified'] ?? false),
         'isPrivate' => $isPrivate,
         'deactivated' => !empty($arr['deactivated']),
@@ -403,6 +420,9 @@ function formatPostForViewer(array|object $doc, string $viewerId): array {
     $p['savedBy'] = array_values((array)($p['savedBy'] ?? []));
     $p['tags'] = array_values((array)($p['tags'] ?? []));
     $p['images'] = array_values((array)($p['images'] ?? []));
+    $p['imageRatio'] = normalizePostImageRatio((string)($p['imageRatio'] ?? 'auto'));
+    $p['imageFocus'] = normalizePostImageFocus((string)($p['imageFocus'] ?? 'center'));
+    $p['authorAvatarRatio'] = $isAnon ? 'circle' : normalizeAvatarRatio((string)($p['authorAvatarRatio'] ?? 'circle'));
     $p['comments'] = array_values((array)($p['comments'] ?? []));
     $p['track'] = normalizeTrack($p['track'] ?? null);
     return $p;

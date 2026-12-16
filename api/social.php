@@ -413,6 +413,7 @@ if ($action === 'create_story') {
         'userName' => $user['name'] ?? 'Member',
         'userColor' => $user['color'] ?? '#0E8A8C',
         'userAvatar' => (string)($user['avatar'] ?? ''),
+        'userAvatarRatio' => normalizeAvatarRatio((string)($user['avatarRatio'] ?? 'circle')),
         'caption' => mb_substr($caption, 0, 240),
         'bg' => $bg,
         'image' => $image,

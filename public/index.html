@@ -385,7 +385,7 @@ img{max-width:100%;}
 .post-tags span{color:var(--saffron-ink); background:var(--saffron-soft); padding:3px 9px; border-radius:8px; font-size:11.5px; font-weight:700; cursor:pointer;}
 .post-tags span:hover{background:var(--saffron); color:#111A1B;}
 .post-images{display:grid; gap:6px; border-radius:14px; overflow:hidden; margin-bottom:12px;}
-.post-images img{width:100%; max-height:340px; object-fit:cover; display:block;}
+.post-images img{width:100%; max-height:520px; object-fit:cover; display:block;}
 
 /* Spotify Track Widget on Posts & Search */
 .spotify-track-card{
@@ -522,6 +522,15 @@ html.modal-open,body.modal-open{overflow:hidden !important; overscroll-behavior:
 .clip-timeline-bar{position:relative; height:6px; border-radius:999px; background:var(--line-strong); margin:10px 0 8px; overflow:hidden;}
 .clip-timeline-fill{position:absolute; top:0; bottom:0; background:linear-gradient(90deg, var(--teal), var(--saffron)); border-radius:999px;}
 .selected-photo-chip{display:inline-flex; align-items:center; gap:8px; padding:6px 10px; border-radius:10px; background:var(--teal-soft); color:var(--teal); font-size:12px; font-weight:700; margin-bottom:10px;}
+.ratio-pills{display:flex; gap:6px; flex-wrap:wrap; align-items:center;}
+.ratio-pill{padding:5px 10px; border-radius:9px; font-size:11.5px; font-weight:700; border:1px solid var(--line-strong); background:var(--paper); color:var(--muted); transition:all .15s ease;}
+.ratio-pill:hover{border-color:var(--teal); color:var(--teal);}
+.ratio-pill.active{background:var(--teal-btn); color:#fff; border-color:var(--teal-btn);}
+.post-preview-box{border:1px solid var(--line-strong); border-radius:14px; padding:12px; background:var(--cream); margin-bottom:12px;}
+.post-preview-stage{border-radius:11px; overflow:hidden; background:#111A1B; margin-top:8px; display:flex; justify-content:center; align-items:center;}
+.post-preview-stage img{width:100%; max-height:260px; object-fit:cover; display:block;}
+.avatar-crop-stage{display:flex; justify-content:center; align-items:center; padding:16px; background:var(--cream); border:1px solid var(--line-strong); border-radius:16px; margin-bottom:14px; min-height:220px;}
+.avatar-crop-stage canvas{max-width:100%; max-height:240px; box-shadow:var(--shadow-sm); background:#111A1B;}
 /* Circles Grid (Equal Height + Bottom-Left Join Button) */
 .circles-grid{display:grid; grid-template-columns:repeat(auto-fill,minmax(250px,1fr)); gap:16px; align-items:stretch;}
 .circle-card{display:flex; flex-direction:column; height:100%; margin-bottom:0;}
@@ -677,6 +686,6 @@ html.modal-open,body.modal-open{overflow:hidden !important; overscroll-behavior:
 <script src="https://cdn.jsdelivr.net/npm/lucide@0.263.0/dist/umd/lucide.js"></script>
 <script src="https://www.youtube.com/iframe_api" async></script>
 <script src="https://sdk.scdn.co/player.js" async></script>
-<script src="/assets/js/app.js?v=17"></script>
+<script src="/assets/js/app.js?v=18"></script>
 </body>
 </html>

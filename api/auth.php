@@ -162,6 +162,7 @@ if ($action === 'verify_email') {
         'bio' => 'New to Baithak — finding my circle.',
         'color' => $colors[array_rand($colors)],
         'avatar' => '',
+        'avatarRatio' => 'circle',
         'verified' => false,
         'role' => 'member',
         'isPrivate' => false,
@@ -242,6 +243,9 @@ if ($action === 'update_profile') {
         }
         $update['avatar'] = $avatar;
     }
+    if (array_key_exists('avatarRatio', $body)) {
+        $update['avatarRatio'] = normalizeAvatarRatio((string)$body['avatarRatio']);
+    }
     if (array_key_exists('isPrivate', $body)) {
         $wasPrivate = !empty($currentUser['isPrivate']);
         $newPrivate = (bool)$body['isPrivate'];
@@ -278,6 +282,10 @@ if ($action === 'update_profile') {
         if (array_key_exists('avatar', $update)) {
             $postSync['authorAvatar'] = $update['avatar'];
             $storySync['userAvatar'] = $update['avatar'];
+        }
+        if (array_key_exists('avatarRatio', $update)) {
+            $postSync['authorAvatarRatio'] = $update['avatarRatio'];
+            $storySync['userAvatarRatio'] = $update['avatarRatio'];
         }
         if (!empty($postSync)) {
             $db->posts->updateMany(

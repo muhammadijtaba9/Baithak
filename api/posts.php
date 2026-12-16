@@ -81,6 +81,8 @@ if ($action === 'create') {
     $rawMood = trim((string)($body['mood'] ?? ''));
     $mood = in_array($rawMood, $allowedMoods, true) ? $rawMood : 'Chill';
     $circle = mb_substr(trim((string)($body['circle'] ?? '')), 0, 80);
+    $imageRatio = normalizePostImageRatio((string)($body['imageRatio'] ?? 'auto'));
+    $imageFocus = normalizePostImageFocus((string)($body['imageFocus'] ?? 'center'));
 
     $doc = [
         '_id' => uid('p'),
@@ -89,6 +91,7 @@ if ($action === 'create') {
         'authorHandle' => $anon ? '@anonymous' : ($user['handle'] ?? '@member'),
         'authorColor' => $anon ? '#556364' : ($user['color'] ?? '#0E8A8C'),
         'authorAvatar' => $anon ? '' : (string)($user['avatar'] ?? ''),
+        'authorAvatarRatio' => $anon ? 'circle' : normalizeAvatarRatio((string)($user['avatarRatio'] ?? 'circle')),
         'verified' => $anon ? false : (bool)($user['verified'] ?? false),
         'role' => $user['role'] ?? 'member',
         'mood' => $mood,
@@ -96,6 +99,8 @@ if ($action === 'create') {
         'text' => $text,
         'tags' => $tags,
         'images' => $images,
+        'imageRatio' => $imageRatio,
+        'imageFocus' => $imageFocus,
         'track' => $track,
         'likes' => [],
         'savedBy' => [],
