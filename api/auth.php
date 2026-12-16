@@ -235,6 +235,13 @@ if ($action === 'update_profile') {
         }
         $update['color'] = $color;
     }
+    if (array_key_exists('avatar', $body)) {
+        $avatar = trim((string)$body['avatar']);
+        if ($avatar !== '' && !preg_match('#^/uploads/img_[a-f0-9]+\.(jpg|jpeg|png|webp|gif)$#i', $avatar)) {
+            jsonOut(['ok' => false, 'error' => 'Invalid profile picture URL.'], 422);
+        }
+        $update['avatar'] = $avatar;
+    }
     if (array_key_exists('isPrivate', $body)) {
         $wasPrivate = !empty($currentUser['isPrivate']);
         $newPrivate = (bool)$body['isPrivate'];
@@ -267,6 +274,10 @@ if ($action === 'update_profile') {
         if (isset($update['color'])) {
             $postSync['authorColor'] = $update['color'];
             $storySync['userColor'] = $update['color'];
+        }
+        if (array_key_exists('avatar', $update)) {
+            $postSync['authorAvatar'] = $update['avatar'];
+            $storySync['userAvatar'] = $update['avatar'];
         }
         if (!empty($postSync)) {
             $db->posts->updateMany(

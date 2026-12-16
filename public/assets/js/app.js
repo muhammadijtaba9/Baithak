@@ -1395,10 +1395,45 @@
 
   // ==================== HTML TEMPLATES ====================
 
-  function avatarHtml(name, color = '#0E8A8C', size = 40) {
+  function resolveAvatar(userId, fallback = '') {
+    if (userId && state.user && state.user.id === userId) return safeUrl(state.user.avatar || '');
+    if (userId) {
+      const u = (state.users || []).find(x => x.id === userId);
+      if (u && Object.prototype.hasOwnProperty.call(u, 'avatar')) return safeUrl(u.avatar || '');
+    }
+    return safeUrl(fallback);
+  }
+
+  function syncLocalUser(updatedUser) {
+    if (!updatedUser) return;
+    state.user = updatedUser;
+    const idx = (state.users || []).findIndex(x => x.id === updatedUser.id);
+    if (idx >= 0) state.users[idx] = { ...state.users[idx], ...updatedUser };
+    (state.posts || []).forEach(p => {
+      if (!p.anonymous && p.authorId === updatedUser.id) {
+        p.authorName = updatedUser.name;
+        p.authorColor = updatedUser.color;
+        p.authorAvatar = updatedUser.avatar || '';
+      }
+    });
+    (state.stories || []).forEach(s => {
+      if (s.userId === updatedUser.id) {
+        s.userName = updatedUser.name;
+        s.userColor = updatedUser.color;
+        s.userAvatar = updatedUser.avatar || '';
+      }
+    });
+  }
+
+  function avatarHtml(name, color = '#0E8A8C', size = 40, avatar = '') {
     const init = (name || 'B').trim().charAt(0).toUpperCase();
     const safeColor = /^#[0-9a-fA-F]{3,8}$/.test(color || '') ? color : '#0E8A8C';
-    return `<div class="avatar avatar-${size}" style="background:${safeColor}">${esc(init)}</div>`;
+    const url = safeUrl(avatar);
+    const style = `width:${size}px;height:${size}px;font-size:${Math.round(size * 0.35)}px;background:${safeColor}`;
+    if (url) {
+      return `<div class="avatar avatar-${size}" style="${style}"><img src="${esc(url)}" alt="${esc(name || 'Avatar')}"></div>`;
+    }
+    return `<div class="avatar avatar-${size}" style="${style}">${esc(init)}</div>`;
   }
 
   function renderLogoSvg(variant) {
@@ -1471,9 +1506,9 @@
         <div class="post-header">
           ${canViewAuthor ? `
             <button type="button" class="author-link" data-view-user="${esc(p.authorId)}" title="View ${esc(p.authorName)}'s profile">
-              ${avatarHtml(p.authorName, p.authorColor, 40)}
+              ${avatarHtml(p.authorName, p.authorColor, 40, resolveAvatar(p.authorId, p.authorAvatar))}
             </button>
-          ` : avatarHtml(p.authorName, p.authorColor, 40)}
+          ` : avatarHtml(p.authorName, p.authorColor, 40, '')}
           <div class="post-author">
             <div class="name-row">
               ${canViewAuthor ? `
@@ -1553,7 +1588,7 @@
           </div>
         </div>
         <button type="button" class="profile-mini" data-route="profile" id="sidebarProfileMini">
-          ${avatarHtml(u.name, u.color, 40)}
+          ${avatarHtml(u.name, u.color, 40, u.avatar)}
           <div class="grow">
             <strong>${esc(u.name)}</strong>
             <span>${esc(u.handle)}</span>
@@ -1681,10 +1716,11 @@
               </div>
               ${activeStories.map(s => {
                 const isSeen = (s.seenBy || []).includes(u.id);
+                const sAvatar = resolveAvatar(s.userId, s.userAvatar);
                 return `
                   <div class="story-item ${isSeen ? 'seen' : ''}" data-view-story="${esc(s.id)}">
                     <div class="story-ring ${isSeen ? 'seen' : ''}">
-                      <span class="init" style="background:${esc(s.userColor || '#0E8A8C')}">${esc((s.userName || 'S')[0])}</span>
+                      <span class="init" style="background:${esc(s.userColor || '#0E8A8C')}">${sAvatar ? `<img src="${esc(sAvatar)}" alt="${esc(s.userName || 'Story')}">` : esc((s.userName || 'S')[0])}</span>
                       <b></b>
                     </div>
                     <span>${esc(s.userName)}</span>
@@ -1696,7 +1732,7 @@
 
           <div class="quick-composer-card">
             <div class="qc-top">
-              ${avatarHtml(u.name, u.color, 40)}
+              ${avatarHtml(u.name, u.color, 40, u.avatar)}
               <button type="button" class="qc-input-trigger" id="qcTriggerBtn">${esc(t('qc_prompt', "What's on your mind? Share a verse, mood, or song…"))}</button>
             </div>
             <div class="qc-bar">
@@ -1784,7 +1820,7 @@
               <div style="display:flex;flex-direction:column;gap:10px">
                 ${users.map(person => `
                   <button type="button" class="user-result-card" data-view-user="${esc(person.id)}" style="width:100%;text-align:left">
-                    ${avatarHtml(person.name, person.color, 40)}
+                    ${avatarHtml(person.name, person.color, 40, resolveAvatar(person.id, person.avatar))}
                     <div style="flex:1;min-width:0">
                       <strong style="display:flex;align-items:center;gap:6px;font-size:14px">${esc(person.name)} ${person.verified ? '<span style="color:var(--teal);font-size:12px">✔</span>' : ''} ${person.isPrivate ? '<span class="privacy-pill">🔒 Private</span>' : ''}</strong>
                       <span style="display:block;font-size:12px;color:var(--muted)">${esc(person.handle)}${person.bio ? ' • ' + esc(person.bio) : ''}</span>
@@ -1846,7 +1882,7 @@
         <div class="rail-card">
           <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap">
             <div style="display:flex;align-items:center;gap:16px;min-width:0">
-              ${avatarHtml(pUser.name, pUser.color, 72)}
+              ${avatarHtml(pUser.name, pUser.color, 72, resolveAvatar(pUser.id, pUser.avatar))}
               <div style="min-width:0">
                 <h2 style="margin:0;display:flex;align-items:center;gap:8px;flex-wrap:wrap">${esc(pUser.name)} ${pUser.verified ? '<span style="color:var(--teal);font-size:15px">✔</span>' : ''} ${pUser.isPrivate ? '<span class="privacy-pill">🔒 Private</span>' : '<span class="privacy-pill public">🌐 Public</span>'}</h2>
                 <div style="color:var(--muted);font-size:13px">${esc(pUser.handle)}</div>
@@ -2220,7 +2256,7 @@
             <i data-lucide="arrow-left"></i>
           </button>
           <button type="button" class="author-link" data-view-user="${esc(activePeer.id)}" title="View profile" style="min-width:0">
-            ${avatarHtml(activePeer.name, activePeer.color, 34)}
+            ${avatarHtml(activePeer.name, activePeer.color, 34, resolveAvatar(activePeer.id, activePeer.avatar))}
             <div style="min-width:0">
               <strong style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(activePeer.name)}</strong>
               <span style="display:block;font-size:11px;color:var(--muted);font-weight:500">${esc(activePeer.handle || '')}</span>
@@ -2264,7 +2300,7 @@
         const timeStr = th ? formatLocalThreadTime(th.createdAt, th.lastTime) : '';
         return `
           <button type="button" class="thread-row ${state.activePeerId === p.id ? 'active' : ''}" data-select-peer="${esc(p.id)}">
-            ${avatarHtml(p.name, p.color, 44)}
+            ${avatarHtml(p.name, p.color, 44, resolveAvatar(p.id, p.avatar))}
             <div class="thread-meta">
               <div class="thread-top">
                 <strong>${esc(p.name)}</strong>
@@ -2296,7 +2332,7 @@
           <p style="margin:0 0 12px;color:var(--muted);font-size:12px">Search a person above to send your first message.</p>
           ${peers.slice(0, 4).map(p => `
             <button type="button" class="thread-row" data-select-peer="${esc(p.id)}" style="text-align:left">
-              ${avatarHtml(p.name, p.color, 36)}
+              ${avatarHtml(p.name, p.color, 36, resolveAvatar(p.id, p.avatar))}
               <div class="thread-meta">
                 <div class="thread-top"><strong>${esc(p.name)}</strong></div>
                 <span class="thread-preview">Tap to message ${esc(p.handle)}</span>
@@ -2314,7 +2350,7 @@
       const timeStr = formatLocalThreadTime(th.createdAt, th.lastTime);
       return `
         <button type="button" class="thread-row ${state.activePeerId === p.id ? 'active' : ''}" data-select-peer="${esc(p.id)}">
-          ${avatarHtml(p.name, p.color, 44)}
+          ${avatarHtml(p.name, p.color, 44, resolveAvatar(p.id, p.avatar))}
           <div class="thread-meta">
             <div class="thread-top">
               <strong>${esc(p.name)}</strong>
@@ -2518,7 +2554,7 @@
               return `
                 <div class="follow-req-row">
                   <button type="button" class="author-link" data-view-user="${esc(reqId)}">
-                    ${avatarHtml(rName, rColor, 40)}
+                    ${avatarHtml(rName, rColor, 40, resolveAvatar(reqId, requester && requester.avatar))}
                     <div>
                       <strong style="display:block;font-size:13.5px">${esc(rName)}</strong>
                       <span style="display:block;font-size:11.5px;color:var(--muted)">${esc(rHandle)}</span>
@@ -2574,7 +2610,7 @@
             <span class="privacy-pill ${u.isPrivate ? '' : 'public'}">${u.isPrivate ? '🔒 Private Account' : '🌐 Public Account'}</span>
           </div>
           <div style="display:flex;align-items:center;gap:16px;margin-bottom:18px;flex-wrap:wrap">
-            ${avatarHtml(u.name, currentColor, 72)}
+            ${avatarHtml(u.name, currentColor, 72, u.avatar)}
             <div style="min-width:0">
               <h3 style="margin:0">${esc(u.name)}</h3>
               <div style="color:var(--muted);font-size:13px;word-break:break-word">${esc(u.handle)}</div>
@@ -2582,6 +2618,14 @@
                 <span><b>${myPosts.length}</b> Posts</span>
                 <button type="button" class="stat-btn" data-open-follow-list="followers" data-follow-scope="self"><b>${(u.followers || []).length}</b> Followers</button>
                 <button type="button" class="stat-btn" data-open-follow-list="following" data-follow-scope="self"><b>${(u.following || []).length}</b> Following</button>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px">
+                <label class="btn btn-sm btn-outline" style="cursor:pointer;display:inline-flex;align-items:center;gap:6px">
+                  <i data-lucide="camera"></i>
+                  <span id="avatarUploadLabel">${u.avatar ? 'Change Photo' : 'Upload Photo'}</span>
+                  <input type="file" id="profileAvatarFile" accept="image/*" class="hidden">
+                </label>
+                ${u.avatar ? `<button type="button" class="btn btn-sm btn-outline" id="removeAvatarBtn" style="color:var(--danger)">Remove Photo</button>` : ''}
               </div>
             </div>
           </div>
@@ -3045,7 +3089,7 @@
           <div class="modal">
             <div class="modal-head">
               <button type="button" class="author-link" data-view-user="${esc(s.userId)}" style="min-width:0">
-                ${avatarHtml(s.userName, s.userColor || '#0E8A8C', 40)}
+                ${avatarHtml(s.userName, s.userColor || '#0E8A8C', 40, resolveAvatar(s.userId, s.userAvatar))}
                 <div style="min-width:0">
                   <strong style="display:block;font-size:15px">${esc(s.userName)}</strong>
                   <span style="font-size:11px;color:var(--muted)">${esc(timeLabel)}${remLabel ? ' • ⏱ ' + esc(remLabel) : ''}</span>
@@ -3066,20 +3110,22 @@
               <button type="button" class="story-action-btn ${isLiked ? 'liked' : ''}" data-like-story="${esc(s.id)}">
                 ${isLiked ? '♥' : '♡'} <span>${likes.length}</span>
               </button>
-              <button type="button" class="story-action-btn" id="toggleStoryViewersBtn">
-                👁️ <span>${viewers.length} ${viewers.length === 1 ? 'view' : 'views'}</span>
-              </button>
+              ${isAuthor ? `
+                <button type="button" class="story-action-btn" id="toggleStoryViewersBtn">
+                  👁️ <span>${viewers.length} ${viewers.length === 1 ? 'view' : 'views'}</span>
+                </button>
+              ` : ''}
               <span class="story-action-btn" style="cursor:default">
                 💬 <span>${replies.length}</span>
               </span>
             </div>
 
-            ${state.showStoryViewers ? `
-              <div class="story-viewers-box">
+            ${isAuthor && state.showStoryViewers ? `
+              <div class="story-viewers-box" id="storyViewersBox">
                 <div style="font-size:11.5px;font-weight:800;margin-bottom:6px;color:var(--muted)">Viewed by (${viewerUsers.length})</div>
                 ${viewerUsers.length === 0 ? `<div style="font-size:12px;color:var(--muted)">No views from others yet.</div>` : viewerUsers.map(vu => `
                   <div style="display:flex;align-items:center;gap:8px;padding:4px 0">
-                    ${avatarHtml(vu.name, vu.color, 26)}
+                    ${avatarHtml(vu.name, vu.color, 26, resolveAvatar(vu.id, vu.avatar))}
                     <span style="font-size:12.5px;font-weight:600">${esc(vu.name)}</span>
                     <small style="color:var(--muted)">${esc(vu.handle || '')}</small>
                   </div>
@@ -3145,7 +3191,7 @@
               <div style="display:flex;flex-direction:column;gap:8px;max-height:60vh;overflow-y:auto">
                 ${listUsers.map(person => `
                   <button type="button" class="user-result-card" data-view-user="${esc(person.id)}" style="width:100%;text-align:left">
-                    ${avatarHtml(person.name, person.color, 38)}
+                    ${avatarHtml(person.name, person.color, 38, resolveAvatar(person.id, person.avatar))}
                     <div style="flex:1;min-width:0">
                       <strong style="display:flex;align-items:center;gap:6px;font-size:13.5px">${esc(person.name)} ${person.verified ? '<span style="color:var(--teal);font-size:12px">✔</span>' : ''} ${person.isPrivate ? '<span class="privacy-pill">🔒</span>' : ''}</strong>
                       <span style="display:block;font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(person.handle)}</span>
@@ -3466,7 +3512,7 @@
     const mini = document.getElementById('sidebarProfileMini');
     if (mini && state.user) {
       mini.innerHTML = `
-        ${avatarHtml(state.user.name, state.user.color, 40)}
+        ${avatarHtml(state.user.name, state.user.color, 40, state.user.avatar)}
         <div class="grow">
           <strong>${esc(state.user.name)}</strong>
           <span>${esc(state.user.handle)}</span>
@@ -4098,8 +4144,26 @@
     }
 
     if (e.target.closest('#toggleStoryViewersBtn')) {
-      state.showStoryViewers = !state.showStoryViewers;
-      renderModal();
+      const s = (state.stories || []).find(x => x.id === state.viewingStoryId);
+      if (s && state.user && s.userId === state.user.id) {
+        state.showStoryViewers = !state.showStoryViewers;
+        renderModal();
+      }
+      return;
+    }
+
+    if (e.target.closest('#removeAvatarBtn')) {
+      const res = await api('/api/auth.php?action=update_profile', {
+        method: 'POST',
+        body: { avatar: '' }
+      });
+      if (res.ok && res.user) {
+        syncLocalUser(res.user);
+        toast('Profile photo removed');
+        render();
+      } else {
+        toast(res.error || 'Could not remove photo');
+      }
       return;
     }
 
@@ -5177,7 +5241,7 @@
         body: { name: fd.get('name'), bio: fd.get('bio'), color: fd.get('color') }
       });
       if (res.ok) {
-        state.user = res.user;
+        syncLocalUser(res.user);
         toast('Profile settings saved!');
         render();
       } else {
@@ -5229,6 +5293,31 @@
       const wrap = document.getElementById('selectedPhotoWrap');
       if (wrap) {
         wrap.innerHTML = file ? `<div class="selected-photo-chip">📷 ${esc(file.name)} ready to upload</div>` : '';
+      }
+    } else if (e.target && e.target.id === 'profileAvatarFile') {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const lbl = document.getElementById('avatarUploadLabel');
+      if (lbl) lbl.textContent = 'Uploading…';
+      const fd = new FormData();
+      fd.append('file', file);
+      const up = await api('/api/social.php?action=upload', { method: 'POST', body: fd });
+      if (!up.ok || !up.url) {
+        toast(up.error || 'Photo upload failed');
+        if (lbl) lbl.textContent = (state.user && state.user.avatar) ? 'Change Photo' : 'Upload Photo';
+        return;
+      }
+      const res = await api('/api/auth.php?action=update_profile', {
+        method: 'POST',
+        body: { avatar: up.url }
+      });
+      if (res.ok && res.user) {
+        syncLocalUser(res.user);
+        toast('Profile photo updated!');
+        render();
+      } else {
+        toast(res.error || 'Could not save profile photo');
+        if (lbl) lbl.textContent = (state.user && state.user.avatar) ? 'Change Photo' : 'Upload Photo';
       }
     } else if (e.target && e.target.id === 'roomDurationSelect' && state.activeRoomId) {
       const room = state.rooms.find(r => r.id === state.activeRoomId);

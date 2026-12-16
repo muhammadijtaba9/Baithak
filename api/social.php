@@ -31,7 +31,7 @@ if ($action === 'bootstrap') {
 
     $stories = [];
     foreach ($db->stories->find([], ['sort' => ['createdAt' => -1], 'limit' => 50]) as $d) {
-        $s = formatStoryDoc($d);
+        $s = formatStoryDocForViewer($d, $uid);
         if (!canViewAuthorId((string)($s['userId'] ?? ''), $uid, $privacyIndex)) {
             continue;
         }
@@ -369,6 +369,14 @@ function formatStoryDoc(array|object $d): array {
     return $s;
 }
 
+function formatStoryDocForViewer(array|object $d, string $viewerId): array {
+    $s = formatStoryDoc($d);
+    if ((string)($s['userId'] ?? '') !== $viewerId) {
+        $s['seenBy'] = in_array($viewerId, $s['seenBy'], true) ? [$viewerId] : [];
+    }
+    return $s;
+}
+
 function purgeExpiredStories(object $db): void {
     $nowMs = (int)round(microtime(true) * 1000);
     foreach ($db->stories->find([]) as $sDoc) {
@@ -404,6 +412,7 @@ if ($action === 'create_story') {
         'userId' => $uid,
         'userName' => $user['name'] ?? 'Member',
         'userColor' => $user['color'] ?? '#0E8A8C',
+        'userAvatar' => (string)($user['avatar'] ?? ''),
         'caption' => mb_substr($caption, 0, 240),
         'bg' => $bg,
         'image' => $image,
@@ -414,7 +423,7 @@ if ($action === 'create_story') {
         'createdAt' => new MongoDB\BSON\UTCDateTime()
     ];
     $db->stories->insertOne($doc);
-    jsonOut(['ok' => true, 'story' => formatStoryDoc($doc)], 201);
+    jsonOut(['ok' => true, 'story' => formatStoryDocForViewer($doc, $uid)], 201);
 }
 
 if ($action === 'view_story') {
@@ -436,7 +445,7 @@ if ($action === 'view_story') {
     }
     $db->stories->updateOne(['_id' => $storyId], ['$addToSet' => ['seenBy' => $uid]]);
     $updated = $db->stories->findOne(['_id' => $storyId]);
-    jsonOut(['ok' => true, 'story' => formatStoryDoc($updated)]);
+    jsonOut(['ok' => true, 'story' => formatStoryDocForViewer($updated, $uid)]);
 }
 
 if ($action === 'like_story') {
@@ -478,7 +487,7 @@ if ($action === 'like_story') {
         }
     }
     $updated = $db->stories->findOne(['_id' => $storyId]);
-    $formatted = formatStoryDoc($updated);
+    $formatted = formatStoryDocForViewer($updated, $uid);
     jsonOut(['ok' => true, 'liked' => $liked, 'likes' => $formatted['likes'], 'story' => $formatted]);
 }
 
@@ -527,7 +536,7 @@ if ($action === 'reply_story') {
         ]);
     }
     $updated = $db->stories->findOne(['_id' => $storyId]);
-    jsonOut(['ok' => true, 'reply' => $reply, 'story' => formatStoryDoc($updated)]);
+    jsonOut(['ok' => true, 'reply' => $reply, 'story' => formatStoryDocForViewer($updated, $uid)]);
 }
 
 if ($action === 'delete_story') {

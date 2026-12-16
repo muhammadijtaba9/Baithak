@@ -88,6 +88,7 @@ if ($action === 'create') {
         'authorName' => $anon ? 'Anonymous Member' : ($user['name'] ?? 'Baithak Member'),
         'authorHandle' => $anon ? '@anonymous' : ($user['handle'] ?? '@member'),
         'authorColor' => $anon ? '#556364' : ($user['color'] ?? '#0E8A8C'),
+        'authorAvatar' => $anon ? '' : (string)($user['avatar'] ?? ''),
         'verified' => $anon ? false : (bool)($user['verified'] ?? false),
         'role' => $user['role'] ?? 'member',
         'mood' => $mood,
