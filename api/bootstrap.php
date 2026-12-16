@@ -237,29 +237,69 @@ function sanitizeUser(array|object|null $u): ?array {
     if ($u === null) return null;
     $arr = normalizeDoc($u);
     unset($arr['password']);
+    $arr['isPrivate'] = !empty($arr['isPrivate']);
     $arr['followers'] = array_values((array)($arr['followers'] ?? []));
     $arr['following'] = array_values((array)($arr['following'] ?? []));
+    $arr['followRequests'] = array_values((array)($arr['followRequests'] ?? []));
     return $arr;
 }
 
 /**
  * Public-safe user projection for viewing/searching other users (never exposes email or role).
  */
-function sanitizePublicUser(array|object|null $u): ?array {
+function sanitizePublicUser(array|object|null $u, string $viewerId = ''): ?array {
     if ($u === null) return null;
     $arr = normalizeDoc($u);
+    $id = (string)($arr['id'] ?? $arr['_id'] ?? '');
+    $isPrivate = !empty($arr['isPrivate']);
+    $followers = array_values((array)($arr['followers'] ?? []));
+    $following = array_values((array)($arr['following'] ?? []));
+    $followRequests = array_values((array)($arr['followRequests'] ?? []));
+    $canView = !$isPrivate || ($viewerId !== '' && ($viewerId === $id || in_array($viewerId, $followers, true)));
     return [
-        'id' => (string)($arr['id'] ?? $arr['_id'] ?? ''),
+        'id' => $id,
         'name' => (string)($arr['name'] ?? 'Member'),
         'handle' => (string)($arr['handle'] ?? '@member'),
         'bio' => (string)($arr['bio'] ?? ''),
         'color' => (string)($arr['color'] ?? '#0E8A8C'),
         'avatar' => (string)($arr['avatar'] ?? ''),
         'verified' => (bool)($arr['verified'] ?? false),
-        'followers' => array_values((array)($arr['followers'] ?? [])),
-        'following' => array_values((array)($arr['following'] ?? [])),
+        'isPrivate' => $isPrivate,
+        'followersCount' => count($followers),
+        'followingCount' => count($following),
+        'followers' => $canView ? $followers : [],
+        'following' => $canView ? $following : [],
+        'hasPendingRequest' => ($viewerId !== '' && in_array($viewerId, $followRequests, true)),
+        'canViewContent' => $canView,
         'createdAt' => $arr['createdAt'] ?? null,
     ];
+}
+
+function buildUserPrivacyIndex(object $db): array {
+    $index = [];
+    foreach ($db->users->find([]) as $u) {
+        $arr = normalizeDoc($u);
+        $id = (string)($arr['id'] ?? $arr['_id'] ?? '');
+        if ($id === '') continue;
+        $index[$id] = [
+            'isPrivate' => !empty($arr['isPrivate']),
+            'followers' => array_values((array)($arr['followers'] ?? [])),
+        ];
+    }
+    return $index;
+}
+
+function canViewAuthorId(string $authorId, string $viewerId, array $privacyIndex): bool {
+    if ($authorId === '' || $authorId === $viewerId) return true;
+    if (!isset($privacyIndex[$authorId])) return true;
+    if (empty($privacyIndex[$authorId]['isPrivate'])) return true;
+    return in_array($viewerId, $privacyIndex[$authorId]['followers'], true);
+}
+
+function canViewPostDoc(array|object $doc, string $viewerId, array $privacyIndex): bool {
+    $arr = normalizeDoc($doc);
+    if (!empty($arr['anonymous'])) return true;
+    return canViewAuthorId((string)($arr['authorId'] ?? ''), $viewerId, $privacyIndex);
 }
 
 function resolveCurrentUser(object $db): array {

@@ -150,8 +150,10 @@ if ($action === 'verify_email') {
         'avatar' => '',
         'verified' => false,
         'role' => 'member',
+        'isPrivate' => false,
         'followers' => [],
         'following' => ['u_demo'],
+        'followRequests' => [],
         'createdAt' => new MongoDB\BSON\UTCDateTime()
     ];
     $db->users->insertOne($doc);
@@ -218,6 +220,25 @@ if ($action === 'update_profile') {
             jsonOut(['ok' => false, 'error' => 'Invalid hex color value.'], 422);
         }
         $update['color'] = $color;
+    }
+    if (array_key_exists('isPrivate', $body)) {
+        $wasPrivate = !empty($currentUser['isPrivate']);
+        $newPrivate = (bool)$body['isPrivate'];
+        $update['isPrivate'] = $newPrivate;
+        if ($wasPrivate && !$newPrivate) {
+            $pendingReqs = array_values((array)($currentUser['followRequests'] ?? []));
+            foreach ($pendingReqs as $reqId) {
+                if (is_string($reqId) && $reqId !== '' && $reqId !== $uid) {
+                    $db->users->updateOne(['_id' => $uid], ['$addToSet' => ['followers' => $reqId]]);
+                    $db->users->updateOne(['_id' => $reqId], ['$addToSet' => ['following' => $uid]]);
+                }
+            }
+            $update['followRequests'] = [];
+            $db->notifications->updateMany(
+                ['userId' => $uid, 'type' => 'follow_request'],
+                ['$set' => ['unread' => false, 'resolved' => true]]
+            );
+        }
     }
     if (!empty($update)) {
         $db->users->updateOne(['_id' => $uid], ['$set' => $update]);

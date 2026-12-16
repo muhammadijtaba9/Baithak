@@ -15,9 +15,11 @@
     viewingProfile: null,
     viewingProfilePosts: [],
     viewingProfileFollowing: false,
+    viewingProfileRequested: false,
+    viewingProfileCanView: true,
     viewingProfileLoading: false,
     activeRoomId: null,
-    activeRoomAccess: { isHost: false, canControlMusic: true },
+    activeRoomAccess: { isHost: false, canControlMusic: true, isJoined: false },
     activePeerId: 'u_zoya',
     dmMessages: [],
     lang: 'en',
@@ -915,20 +917,37 @@
 
   function getRoomSignature(room, access) {
     if (!room) return '';
+    const uid = state.user ? state.user.id : '';
     return JSON.stringify({
       id: room.id,
       title: room.title,
       perm: room.musicPermission,
       mods: room.moderators || [],
       parts: (room.participants || []).length,
+      joined: (room.participants || []).includes(uid),
       trackId: room.nowPlaying ? (room.nowPlaying.id || room.nowPlaying.title) : '',
       playing: room.playback ? !!room.playback.isPlaying : false,
       msgs: (room.messages || []).map(m => m.id),
       host: !!access.isHost,
       ctrl: !!access.canControlMusic,
       sp: `${state.spotifyAuth.connected}:${state.spotifyAuth.isPremium}`,
-      rooms: state.rooms.map(r => `${r.id}:${(r.participants || []).length}`)
+      rooms: state.rooms.map(r => `${r.id}:${(r.participants || []).length}:${(r.participants || []).includes(uid) ? 1 : 0}`)
     });
+  }
+
+  function stopGlobalPlayer() {
+    const audio = document.getElementById('spotifyAudioPlayer');
+    if (audio) audio.pause();
+    if (spotifyPlayer && spotifySdkReady) {
+      spotifyPlayer.pause().catch(() => {});
+    }
+    destroyYtPlayer();
+    stopProgressTicker();
+    state.nowPlaying = null;
+    state.nowPlayingRoomTitle = '';
+    state.isPlaying = false;
+    state.autoplayBlocked = false;
+    renderGlobalPlayer();
   }
 
   async function syncRoomState(roomId, autoPlayOnJoin = true) {
@@ -942,13 +961,15 @@
     if (idx >= 0) state.rooms[idx] = data.room;
     else state.rooms.unshift(data.room);
 
+    const isJoined = !!data.isJoined;
     state.activeRoomAccess = {
       isHost: !!data.isHost,
-      canControlMusic: !!data.canControlMusic
+      canControlMusic: !!data.canControlMusic,
+      isJoined
     };
 
     const pb = data.room.playback;
-    if (pb && pb.track && (pb.isPlaying || autoPlayOnJoin)) {
+    if (isJoined && pb && pb.track && (pb.isPlaying || autoPlayOnJoin)) {
       const serverNow = Number(data.serverTimeMs || Date.now());
       const elapsedSec = pb.isPlaying ? Math.max(0, (serverNow - Number(pb.updatedAtMs || serverNow)) / 1000) : 0;
       const fullDurSec = getTrackDurationSec(pb.track);
@@ -1106,6 +1127,8 @@
       state.viewingProfile = data.profile;
       state.viewingProfilePosts = data.posts || [];
       state.viewingProfileFollowing = !!data.isFollowing;
+      state.viewingProfileRequested = !!data.hasPendingRequest;
+      state.viewingProfileCanView = data.canViewContent !== false;
     } else {
       toast(data.error || 'Could not load profile');
       state.route = 'home';
@@ -1303,9 +1326,17 @@
     `;
   }
 
+  function getNotificationBadgeCount() {
+    const reqIds = new Set((state.user && state.user.followRequests) || []);
+    const unreadNotifs = state.notifications.filter(
+      n => n.unread && !(n.type === 'follow_request' && reqIds.has(n.fromUserId))
+    ).length;
+    return unreadNotifs + reqIds.size;
+  }
+
   function renderSidebar() {
     const u = state.user || { name: 'Member', handle: '@member', color: '#0E8A8C' };
-    const unreadCount = state.notifications.filter(n => n.unread).length;
+    const unreadCount = getNotificationBadgeCount();
     const navItems = [
       { id: 'home', label: state.lang === 'ur' ? 'ہوم فیڈ' : 'Home Feed', icon: 'home' },
       { id: 'rooms', label: state.lang === 'ur' ? 'لائیو بیٹھک رومز' : 'Baithak Rooms', icon: 'radio', live: true },
@@ -1361,12 +1392,26 @@
   }
 
   function renderTopbar() {
+    const unreadCount = getNotificationBadgeCount();
     return `
       <header class="topbar">
+        <button type="button" class="topbar-brand" data-route="home" aria-label="Baithak Home">
+          ${renderBrandLogoBox()}
+          <strong>baithak</strong>
+        </button>
         <div class="search-wrap">
           <i data-lucide="search"></i>
           <input type="text" id="globalSearchInput" placeholder="Search people, posts, #tags…" value="${esc(state.search)}">
           <button type="button" class="search-clear-btn ${state.search ? '' : 'hidden'}" id="clearGlobalSearchBtn" title="Clear search">✕</button>
+        </div>
+        <div class="topbar-mobile-actions">
+          <button type="button" class="icon-btn topbar-notif-btn ${state.route === 'notifications' ? 'active' : ''}" data-route="notifications" title="Notifications" aria-label="Notifications">
+            <i data-lucide="bell"></i>
+            <b id="mobileNotifBadge" class="topbar-badge ${unreadCount ? '' : 'hidden'}">${unreadCount || ''}</b>
+          </button>
+          <button type="button" class="icon-btn topbar-theme-btn" id="toggleThemeTopBtn" title="Switch Theme" aria-label="Switch Theme">
+            <i data-lucide="${state.theme === 'dark' ? 'sun' : 'moon'}"></i>
+          </button>
         </div>
       </header>
     `;
@@ -1432,16 +1477,22 @@
               <div><p class="eyebrow">HAPPENING NOW</p><h2>Live Baithak Rooms</h2></div>
               <button type="button" class="small-link" data-route="rooms">All</button>
             </div>
-            ${state.rooms.map(r => `
-              <div class="live-room">
-                <div class="room-icon">🎙️</div>
-                <div class="room-info">
-                  <strong>${esc(r.title)}</strong>
-                  <span><i class="live-dot"></i>${(r.participants || []).length} listening • ${esc(r.hostName)}</span>
+            ${state.rooms.map(r => {
+              const joined = (r.participants || []).includes(u.id);
+              return `
+                <div class="live-room">
+                  <div class="room-icon">🎙️</div>
+                  <div class="room-info">
+                    <strong>${esc(r.title)}</strong>
+                    <span><i class="live-dot"></i>${(r.participants || []).length} listening • ${esc(r.hostName)}</span>
+                  </div>
+                  ${joined
+                    ? `<button type="button" class="join-button joined" data-open-room="${esc(r.id)}">Open</button>`
+                    : `<button type="button" class="join-button" data-join-room="${esc(r.id)}">Join</button>`
+                  }
                 </div>
-                <button type="button" class="join-button" data-join-room="${esc(r.id)}">Join</button>
-              </div>
-            `).join('')}
+              `;
+            }).join('')}
             <button type="button" class="start-room" id="openCreateRoomBtn">+ Start a Baithak Room</button>
           </div>
 
@@ -1489,7 +1540,7 @@
                   <button type="button" class="user-result-card" data-view-user="${esc(person.id)}" style="width:100%;text-align:left">
                     ${avatarHtml(person.name, person.color, 40)}
                     <div style="flex:1;min-width:0">
-                      <strong style="display:flex;align-items:center;gap:6px;font-size:14px">${esc(person.name)} ${person.verified ? '<span style="color:var(--teal);font-size:12px">✔</span>' : ''}</strong>
+                      <strong style="display:flex;align-items:center;gap:6px;font-size:14px">${esc(person.name)} ${person.verified ? '<span style="color:var(--teal);font-size:12px">✔</span>' : ''} ${person.isPrivate ? '<span class="privacy-pill">🔒 Private</span>' : ''}</strong>
                       <span style="display:block;font-size:12px;color:var(--muted)">${esc(person.handle)}${person.bio ? ' • ' + esc(person.bio) : ''}</span>
                     </div>
                     <span class="small-link">View Profile</span>
@@ -1538,16 +1589,20 @@
     }
     const pUser = state.viewingProfile;
     const posts = state.viewingProfilePosts || [];
-    const followersCount = (pUser.followers || []).length;
-    const followingCount = (pUser.following || []).length;
+    const followersCount = typeof pUser.followersCount === 'number' ? pUser.followersCount : (pUser.followers || []).length;
+    const followingCount = typeof pUser.followingCount === 'number' ? pUser.followingCount : (pUser.following || []).length;
+    const followBtnClass = (state.viewingProfileFollowing || state.viewingProfileRequested) ? 'btn-outline' : 'btn-teal';
+    const followBtnLabel = state.viewingProfileFollowing
+      ? 'Following ✓'
+      : (state.viewingProfileRequested ? 'Requested ⏳' : (pUser.isPrivate ? 'Request Follow' : 'Follow'));
     return `
       <div class="content-grid single">
         <div class="rail-card">
           <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap">
-            <div style="display:flex;align-items:center;gap:16px">
+            <div style="display:flex;align-items:center;gap:16px;min-width:0">
               ${avatarHtml(pUser.name, pUser.color, 72)}
-              <div>
-                <h2 style="margin:0;display:flex;align-items:center;gap:8px">${esc(pUser.name)} ${pUser.verified ? '<span style="color:var(--teal);font-size:15px">✔</span>' : ''}</h2>
+              <div style="min-width:0">
+                <h2 style="margin:0;display:flex;align-items:center;gap:8px;flex-wrap:wrap">${esc(pUser.name)} ${pUser.verified ? '<span style="color:var(--teal);font-size:15px">✔</span>' : ''} ${pUser.isPrivate ? '<span class="privacy-pill">🔒 Private</span>' : '<span class="privacy-pill public">🌐 Public</span>'}</h2>
                 <div style="color:var(--muted);font-size:13px">${esc(pUser.handle)}</div>
                 <div class="profile-stats">
                   <span><b>${posts.length}</b> Posts</span>
@@ -1556,9 +1611,9 @@
                 </div>
               </div>
             </div>
-            <div style="display:flex;gap:8px;align-items:center">
-              <button type="button" class="btn btn-sm ${state.viewingProfileFollowing ? 'btn-outline' : 'btn-teal'}" data-toggle-follow="${esc(pUser.id)}">
-                ${state.viewingProfileFollowing ? 'Following ✓' : 'Follow'}
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <button type="button" class="btn btn-sm ${followBtnClass}" data-toggle-follow="${esc(pUser.id)}">
+                ${followBtnLabel}
               </button>
               <button type="button" class="btn btn-sm btn-outline" data-message-user="${esc(pUser.id)}">
                 <i data-lucide="send"></i><span>Message</span>
@@ -1570,38 +1625,49 @@
 
         <div>
           <h2 style="margin:0 0 12px;font-family:'Playfair Display',serif">Posts by ${esc(pUser.name.split(' ')[0])}</h2>
-          ${posts.length === 0 ? `<div class="rail-card"><p style="margin:0;color:var(--muted)">No public posts yet.</p></div>` : posts.map(p => renderPostCard(p, u)).join('')}
+          ${pUser.isPrivate && !state.viewingProfileCanView ? `
+            <div class="rail-card private-lock-card">
+              <strong style="display:block;font-size:15px;margin-bottom:4px">🔒 This account is private</strong>
+              <p style="margin:0;color:var(--muted);font-size:13px">Follow ${esc(pUser.name.split(' ')[0])} to see their posts and stories once your request is accepted.</p>
+            </div>
+          ` : (posts.length === 0 ? `<div class="rail-card"><p style="margin:0;color:var(--muted)">No public posts yet.</p></div>` : posts.map(p => renderPostCard(p, u)).join(''))}
         </div>
       </div>
     `;
   }
 
   function renderRoomHeaderHtml(room, canControl, roomPlaying) {
+    const u = state.user || {};
+    const isJoined = (room.participants || []).includes(u.id);
     const perm = room ? (room.musicPermission || 'everyone') : 'everyone';
     const permLabels = { host_only: 'Only Admin', moderators: 'Moderators', everyone: 'Everyone' };
     return `
       <div>
-        <span style="color:var(--teal);font-weight:800;font-size:11px">● SYNCED FULL-SONG PARTY • ${esc(permLabels[perm] || 'Everyone')}</span>
+        <span style="color:var(--teal);font-weight:800;font-size:11px">● SYNCED FULL-SONG PARTY • ${esc(permLabels[perm] || 'Everyone')} • ${(room.participants || []).length} joined</span>
         <h2 style="margin:4px 0 0;font-family:'Playfair Display',serif">${esc(room.title)}</h2>
       </div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        ${isJoined
+          ? `<button type="button" class="btn btn-sm btn-danger-outline" data-leave-room="${esc(room.id)}">Leave Room</button>`
+          : `<button type="button" class="btn btn-sm btn-teal" data-join-room="${esc(room.id)}">Join Room</button>`
+        }
         ${state.spotifyAuth.connected
           ? `<span class="tier-badge ${state.spotifyAuth.isPremium ? 'premium' : 'free'}">${state.spotifyAuth.isPremium ? 'Spotify Premium ✓' : 'Spotify Free (YouTube)'}</span>`
           : `<button type="button" class="spotify-connect-btn" id="connectSpotifyBtn">Connect Spotify</button>`
         }
-        ${state.autoplayBlocked && roomPlaying ? `
+        ${isJoined && state.autoplayBlocked && roomPlaying ? `
           <button type="button" class="sync-tap-btn" id="tapToSyncAudioBtn">🔊 Tap to Sync & Listen</button>
         ` : ''}
-        ${canControl ? `
+        ${isJoined && canControl ? `
           ${room.nowPlaying ? `
             <button type="button" class="btn btn-sm btn-outline" id="roomSyncToggleBtn">
               ${roomPlaying ? '⏸ Pause for All' : '▶ Play for All'}
             </button>
           ` : ''}
           <button type="button" class="btn btn-sm btn-teal" id="roomQueueSpotifyBtn">+ Queue Song</button>
-        ` : `
+        ` : (isJoined ? `
           <span class="mood-chip">Admin controls music — request songs in chat</span>
-        `}
+        ` : '')}
       </div>
     `;
   }
@@ -1648,14 +1714,24 @@
   }
 
   function renderRoomParticipantsHtml(activeRoomId) {
+    const u = state.user || {};
     return `
       <h3 style="margin-top:0;font-size:14px">All Live Rooms</h3>
-      ${state.rooms.map(r => `
-        <div style="padding:8px 0;border-bottom:1px solid var(--line);cursor:pointer;${r.id === activeRoomId ? 'color:var(--teal)' : ''}" data-join-room="${esc(r.id)}">
-          <strong style="font-size:13px">${esc(r.title)}</strong>
-          <div style="font-size:11px;color:var(--muted)">Host: ${esc(r.hostName)} • ${(r.participants || []).length} here</div>
-        </div>
-      `).join('')}
+      ${state.rooms.map(r => {
+        const joined = (r.participants || []).includes(u.id);
+        return `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 0;border-bottom:1px solid var(--line);${r.id === activeRoomId ? 'color:var(--teal)' : ''}">
+            <div style="min-width:0;flex:1;cursor:pointer" data-open-room="${esc(r.id)}">
+              <strong style="display:block;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(r.title)}</strong>
+              <div style="font-size:11px;color:var(--muted)">Host: ${esc(r.hostName)} • ${(r.participants || []).length} here</div>
+            </div>
+            ${joined
+              ? `<button type="button" class="join-button joined" data-leave-room="${esc(r.id)}">Leave</button>`
+              : `<button type="button" class="join-button" data-join-room="${esc(r.id)}">Join</button>`
+            }
+          </div>
+        `;
+      }).join('')}
     `;
   }
 
@@ -1663,6 +1739,7 @@
     const u = state.user || {};
     const room = state.rooms.find(r => r.id === state.activeRoomId) || state.rooms[0];
     const isHost = room && room.hostId === u.id;
+    const isJoined = room ? (room.participants || []).includes(u.id) : false;
     const perm = room ? (room.musicPermission || 'everyone') : 'everyone';
     const mods = room ? (room.moderators || []) : [];
     const canControl = room ? (isHost || perm === 'everyone' || (perm === 'moderators' && mods.includes(u.id))) : false;
@@ -1692,6 +1769,14 @@
               </div>
 
               <div id="roomPartyBarWrap">${renderRoomPartyBarHtml(room, isHost)}</div>
+              <div id="roomJoinBannerWrap">
+                ${!isJoined ? `
+                  <div class="room-join-banner">
+                    <span>You haven't joined this room yet. Join to listen in sync and chat with the room!</span>
+                    <button type="button" class="btn btn-sm btn-teal" data-join-room="${esc(room.id)}">Join Room</button>
+                  </div>
+                ` : ''}
+              </div>
 
               <div class="room-chat-log" id="roomChatLog">
                 ${renderRoomChatHtml(room)}
@@ -1746,6 +1831,7 @@
       prevObj.id !== curObj.id ||
       prevObj.title !== curObj.title ||
       prevObj.perm !== curObj.perm ||
+      prevObj.joined !== curObj.joined ||
       JSON.stringify(prevObj.mods) !== JSON.stringify(curObj.mods) ||
       prevObj.trackId !== curObj.trackId ||
       prevObj.playing !== curObj.playing ||
@@ -1761,6 +1847,16 @@
           : `<div style="padding:10px 14px;border-radius:12px;background:var(--cream);font-size:12.5px;color:var(--muted);margin-bottom:12px">No track playing yet.${canControl ? ' Queue a song above to start the synced party!' : ''}</div>`;
       }
       if (partyEl) partyEl.innerHTML = renderRoomPartyBarHtml(room, isHost);
+      const joinBannerWrap = document.getElementById('roomJoinBannerWrap');
+      if (joinBannerWrap) {
+        const isJoined = (room.participants || []).includes(u.id);
+        joinBannerWrap.innerHTML = !isJoined ? `
+          <div class="room-join-banner">
+            <span>You haven't joined this room yet. Join to listen in sync and chat with the room!</span>
+            <button type="button" class="btn btn-sm btn-teal" data-join-room="${esc(room.id)}">Join Room</button>
+          </div>
+        ` : '';
+      }
     }
 
     if (newMsgSig !== lastRoomMessagesSig) {
@@ -1883,14 +1979,50 @@
   }
 
   function renderNotifications() {
+    const u = state.user || {};
+    const pendingIds = Array.isArray(u.followRequests) ? u.followRequests : [];
+    const reqSet = new Set(pendingIds);
+    const visibleNotifs = state.notifications.filter(
+      n => !(n.type === 'follow_request' && reqSet.has(n.fromUserId))
+    );
     return `
       <div class="content-grid single">
+        ${pendingIds.length ? `
+          <div class="rail-card">
+            <div class="rail-card-head">
+              <h2>Follow Requests (${pendingIds.length})</h2>
+            </div>
+            ${pendingIds.map(reqId => {
+              const requester = state.users.find(x => x.id === reqId);
+              const notif = state.notifications.find(n => n.type === 'follow_request' && n.fromUserId === reqId);
+              const rName = (requester && requester.name) || (notif && notif.fromName) || 'Baithak Member';
+              const rHandle = (requester && requester.handle) || (notif && notif.fromHandle) || '';
+              const rColor = (requester && requester.color) || '#0E8A8C';
+              return `
+                <div class="follow-req-row">
+                  <button type="button" class="author-link" data-view-user="${esc(reqId)}">
+                    ${avatarHtml(rName, rColor, 40)}
+                    <div>
+                      <strong style="display:block;font-size:13.5px">${esc(rName)}</strong>
+                      <span style="display:block;font-size:11.5px;color:var(--muted)">${esc(rHandle)}</span>
+                    </div>
+                  </button>
+                  <div class="follow-req-actions">
+                    <button type="button" class="btn btn-sm btn-teal" data-respond-follow="accept" data-requester-id="${esc(reqId)}">Accept</button>
+                    <button type="button" class="btn btn-sm btn-outline" data-respond-follow="decline" data-requester-id="${esc(reqId)}">Decline</button>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        ` : ''}
+
         <div class="rail-card">
           <div class="rail-card-head">
             <h2>Notifications</h2>
             <button type="button" class="small-link" id="markReadBtn">Mark all read</button>
           </div>
-          ${state.notifications.map(n => `
+          ${visibleNotifs.length === 0 ? `<p style="margin:10px 0 0;color:var(--muted);font-size:13px">No notifications yet.</p>` : visibleNotifs.map(n => `
             <div style="padding:12px 0;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:12px">
               <span style="${n.unread ? 'font-weight:700' : ''}">${n.unread ? '<span style="color:var(--saffron);margin-right:6px">●</span>' : ''}${esc(n.text)}</span>
               <small style="color:var(--muted);white-space:nowrap">${esc(n.time)}</small>
@@ -1906,17 +2038,29 @@
     const paletteColors = ['#0E8A8C', '#F2A93B', '#137A63', '#266D8A', '#D98A1E'];
     const currentColor = u.color || '#0E8A8C';
     const myPosts = state.posts.filter(p => p.isMine || p.authorId === u.id);
+    const reqCount = (u.followRequests || []).length;
     return `
       <div class="content-grid single">
+        ${reqCount ? `
+          <div class="rail-card" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:linear-gradient(135deg, var(--teal-soft), var(--saffron-soft))">
+            <div>
+              <strong style="font-size:14px">You have ${reqCount} pending follow ${reqCount === 1 ? 'request' : 'requests'}</strong>
+              <span style="display:block;font-size:12px;color:var(--muted)">Review and accept or decline people wanting to follow your private account.</span>
+            </div>
+            <button type="button" class="btn btn-sm btn-teal" data-route="notifications">Review Requests</button>
+          </div>
+        ` : ''}
+
         <div class="rail-card">
           <div class="rail-card-head" style="margin-bottom:14px">
             <h2>Profile & Settings</h2>
+            <span class="privacy-pill ${u.isPrivate ? '' : 'public'}">${u.isPrivate ? '🔒 Private Account' : '🌐 Public Account'}</span>
           </div>
-          <div style="display:flex;align-items:center;gap:16px;margin-bottom:18px">
+          <div style="display:flex;align-items:center;gap:16px;margin-bottom:18px;flex-wrap:wrap">
             ${avatarHtml(u.name, currentColor, 72)}
-            <div>
+            <div style="min-width:0">
               <h3 style="margin:0">${esc(u.name)}</h3>
-              <div style="color:var(--muted);font-size:13px">${esc(u.handle)} • ${esc(u.email)}</div>
+              <div style="color:var(--muted);font-size:13px;word-break:break-word">${esc(u.handle)} • ${esc(u.email)}</div>
               <div class="profile-stats">
                 <span><b>${myPosts.length}</b> Posts</span>
                 <span><b>${(u.followers || []).length}</b> Followers</span>
@@ -1942,6 +2086,17 @@
 
         <div class="rail-card">
           <h2 style="margin-bottom:6px">Preferences</h2>
+          <div class="settings-row">
+            <div>
+              <strong style="display:block;font-size:14px">Account Privacy</strong>
+              <span style="font-size:11.5px;color:var(--muted);display:block;margin-top:2px">
+                ${u.isPrivate ? 'Private: Only approved followers can see your posts & stories.' : 'Public: Anyone on Baithak can see your posts & follow you directly.'}
+              </span>
+            </div>
+            <button type="button" class="btn btn-sm ${u.isPrivate ? 'btn-teal' : 'btn-outline'}" id="togglePrivacyBtn">
+              ${u.isPrivate ? '🔒 Private (Make Public)' : '🌐 Public (Make Private)'}
+            </button>
+          </div>
           <div class="settings-row">
             <div><strong style="display:block;font-size:14px">Appearance</strong></div>
             <button type="button" class="btn btn-sm btn-outline" id="settingsThemeBtn">
@@ -2486,17 +2641,19 @@
   }
 
   function updateShellChromeInPlace() {
-    document.querySelectorAll('.nav-item[data-route], .mobile-nav button[data-route]').forEach(btn => {
+    document.querySelectorAll('.nav-item[data-route], .mobile-nav button[data-route], .topbar-notif-btn[data-route]').forEach(btn => {
       btn.classList.toggle('active', btn.getAttribute('data-route') === state.route);
     });
-    const unreadCount = state.notifications.filter(n => n.unread).length;
+    const unreadCount = getNotificationBadgeCount();
     const notifSig = String(unreadCount);
     if (notifSig !== lastNotifSig) {
-      const badge = document.getElementById('navNotifBadge');
-      if (badge) {
-        badge.textContent = unreadCount ? String(unreadCount) : '';
-        badge.classList.toggle('hidden', !unreadCount);
-      }
+      ['navNotifBadge', 'mobileNotifBadge'].forEach(id => {
+        const badge = document.getElementById(id);
+        if (badge) {
+          badge.textContent = unreadCount ? String(unreadCount) : '';
+          badge.classList.toggle('hidden', !unreadCount);
+        }
+      });
       lastNotifSig = notifSig;
     }
     if (state.rooms.length !== lastRoomCount) {
@@ -2646,18 +2803,66 @@
     const followBtn = e.target.closest('[data-toggle-follow]');
     if (followBtn) {
       const targetId = followBtn.getAttribute('data-toggle-follow');
+      const wasRequested = state.viewingProfileRequested;
       const res = await api('/api/social.php?action=toggle_follow', {
         method: 'POST',
         body: { userId: targetId }
       });
       if (res.ok) {
         state.viewingProfileFollowing = !!res.following;
-        if (state.viewingProfile) {
+        state.viewingProfileRequested = !!res.requested;
+        if (res.profile) {
+          state.viewingProfile = res.profile;
+          state.viewingProfileCanView = res.profile.canViewContent !== false;
+          if (!state.viewingProfileCanView) state.viewingProfilePosts = [];
+          const uIdx = state.users.findIndex(x => x.id === res.profile.id);
+          if (uIdx >= 0) state.users[uIdx] = res.profile;
+        } else if (state.viewingProfile) {
           state.viewingProfile.followers = res.followers || [];
+          state.viewingProfile.followersCount = typeof res.followersCount === 'number' ? res.followersCount : (res.followers || []).length;
         }
+        if (res.requested) toast('Follow request sent!');
+        else if (res.following) toast('Following!');
+        else if (wasRequested) toast('Follow request cancelled');
+        else toast('Unfollowed');
         render();
       } else {
         toast(res.error || 'Could not update follow');
+      }
+      return;
+    }
+
+    const respondFollowBtn = e.target.closest('[data-respond-follow]');
+    if (respondFollowBtn) {
+      const decision = respondFollowBtn.getAttribute('data-respond-follow');
+      const requesterId = respondFollowBtn.getAttribute('data-requester-id');
+      const res = await api('/api/social.php?action=respond_follow_request', {
+        method: 'POST',
+        body: { requesterId, decision }
+      });
+      if (res.ok) {
+        if (res.user) state.user = res.user;
+        if (Array.isArray(res.notifications)) state.notifications = res.notifications;
+        toast(decision === 'accept' ? 'Follow request accepted!' : 'Follow request declined');
+        render();
+      } else {
+        toast(res.error || 'Could not update follow request');
+      }
+      return;
+    }
+
+    if (e.target.closest('#togglePrivacyBtn')) {
+      const nextPrivate = !(state.user && state.user.isPrivate);
+      const res = await api('/api/auth.php?action=update_profile', {
+        method: 'POST',
+        body: { isPrivate: nextPrivate }
+      });
+      if (res.ok) {
+        state.user = res.user;
+        toast(nextPrivate ? 'Account is now Private' : 'Account is now Public');
+        await loadBootstrap();
+      } else {
+        toast(res.error || 'Could not update account privacy');
       }
       return;
     }
@@ -3194,18 +3399,7 @@
     }
 
     if (e.target.closest('#closeGlobalPlayerBtn')) {
-      const audio = document.getElementById('spotifyAudioPlayer');
-      if (audio) audio.pause();
-      if (spotifyPlayer && spotifySdkReady) {
-        spotifyPlayer.pause().catch(() => {});
-      }
-      destroyYtPlayer();
-      stopProgressTicker();
-      state.nowPlaying = null;
-      state.nowPlayingRoomTitle = '';
-      state.isPlaying = false;
-      state.autoplayBlocked = false;
-      renderGlobalPlayer();
+      stopGlobalPlayer();
       return;
     }
 
@@ -3287,14 +3481,56 @@
       return;
     }
 
-    const joinRoomBtn = e.target.closest('[data-join-room]');
-    if (joinRoomBtn) {
+    const openRoomBtn = e.target.closest('[data-open-room]');
+    if (openRoomBtn) {
       stopDmPolling();
-      state.activeRoomId = joinRoomBtn.getAttribute('data-join-room');
+      state.activeRoomId = openRoomBtn.getAttribute('data-open-room');
       state.route = 'rooms';
       render();
       await syncRoomState(state.activeRoomId, true);
       startRoomPolling();
+      return;
+    }
+
+    const joinRoomBtn = e.target.closest('[data-join-room]');
+    if (joinRoomBtn) {
+      const roomId = joinRoomBtn.getAttribute('data-join-room');
+      stopDmPolling();
+      const res = await api('/api/social.php?action=join_room', {
+        method: 'POST',
+        body: { roomId }
+      });
+      if (res.ok && res.room) {
+        const idx = state.rooms.findIndex(r => r.id === roomId);
+        if (idx >= 0) state.rooms[idx] = res.room;
+        else state.rooms.unshift(res.room);
+      }
+      state.activeRoomId = roomId;
+      state.route = 'rooms';
+      render();
+      await syncRoomState(state.activeRoomId, true);
+      startRoomPolling();
+      toast('Joined room!');
+      return;
+    }
+
+    const leaveRoomBtn = e.target.closest('[data-leave-room]');
+    if (leaveRoomBtn) {
+      const roomId = leaveRoomBtn.getAttribute('data-leave-room');
+      const res = await api('/api/social.php?action=leave_room', {
+        method: 'POST',
+        body: { roomId }
+      });
+      if (res.ok && res.room) {
+        const idx = state.rooms.findIndex(r => r.id === roomId);
+        if (idx >= 0) state.rooms[idx] = res.room;
+        if (state.nowPlayingRoomTitle === res.room.title) {
+          stopGlobalPlayer();
+        }
+      }
+      stopRoomPolling();
+      toast('Left room');
+      render();
       return;
     }
 

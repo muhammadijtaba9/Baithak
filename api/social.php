@@ -23,27 +23,19 @@ if ($action === 'bootstrap') {
     }
     $user = resolveCurrentUser($db);
     $uid = $user['id'];
+    $privacyIndex = buildUserPrivacyIndex($db);
 
-    $stories = array_map(function ($d) {
+    $stories = [];
+    foreach ($db->stories->find([], ['sort' => ['createdAt' => -1]]) as $d) {
         $s = normalizeDoc($d);
-        $s['seenBy'] = array_values((array)($s['seenBy'] ?? []));
-        return $s;
-    }, iterator_to_array($db->stories->find([], ['sort' => ['createdAt' => -1]])));
-
-    $rooms = array_map(function ($d) {
-        $a = normalizeDoc($d);
-        $a['participants'] = array_values((array)($a['participants'] ?? []));
-        $a['moderators'] = array_values((array)($a['moderators'] ?? []));
-        $a['musicPermission'] = (string)($a['musicPermission'] ?? 'everyone');
-        $a['messages'] = array_values((array)($a['messages'] ?? []));
-        $a['nowPlaying'] = normalizeTrack($a['nowPlaying'] ?? null);
-        if (!empty($a['playback']) && is_array($a['playback'])) {
-            $a['playback']['track'] = normalizeTrack($a['playback']['track'] ?? null);
-        } else {
-            $a['playback'] = null;
+        if (!canViewAuthorId((string)($s['userId'] ?? ''), $uid, $privacyIndex)) {
+            continue;
         }
-        return $a;
-    }, iterator_to_array($db->rooms->find([], ['sort' => ['createdAt' => -1]])));
+        $s['seenBy'] = array_values((array)($s['seenBy'] ?? []));
+        $stories[] = $s;
+    }
+
+    $rooms = array_map('formatRoomDoc', iterator_to_array($db->rooms->find([], ['sort' => ['createdAt' => -1]])));
 
     $circles = array_map(function ($d) {
         $a = normalizeDoc($d);
@@ -52,7 +44,7 @@ if ($action === 'bootstrap') {
     }, iterator_to_array($db->circles->find()));
 
     // Public-safe projection for other users (never exposes private email or role)
-    $users = array_map(fn($u) => sanitizePublicUser($u), iterator_to_array($db->users->find()));
+    $users = array_map(fn($u) => sanitizePublicUser($u, $uid), iterator_to_array($db->users->find()));
 
     $notifications = array_map(
         fn($n) => normalizeDoc($n),
@@ -85,8 +77,10 @@ if ($action === 'bootstrap') {
 
     if (!empty($_GET['withPosts'])) {
         $posts = [];
-        foreach ($db->posts->find([], ['sort' => ['createdAt' => -1], 'limit' => 60]) as $doc) {
+        foreach ($db->posts->find([], ['sort' => ['createdAt' => -1], 'limit' => 100]) as $doc) {
+            if (!canViewPostDoc($doc, $uid, $privacyIndex)) continue;
             $posts[] = formatPostForViewer($doc, $uid);
+            if (count($posts) >= 60) break;
         }
         $payload['posts'] = $posts;
     }
@@ -106,6 +100,7 @@ if ($action === 'search') {
     $cleanQ = ltrim($q, '#@');
     $cleanRegex = $cleanQ !== '' ? new MongoDB\BSON\Regex(preg_quote($cleanQ, '/'), 'i') : $regex;
 
+    $privacyIndex = buildUserPrivacyIndex($db);
     $matchedUsers = [];
     foreach ($db->users->find([
         '$or' => [
@@ -115,7 +110,7 @@ if ($action === 'search') {
             ['bio' => $regex]
         ]
     ], ['limit' => 20]) as $uDoc) {
-        $matchedUsers[] = sanitizePublicUser($uDoc);
+        $matchedUsers[] = sanitizePublicUser($uDoc, $uid);
     }
 
     $matchedPosts = [];
@@ -127,8 +122,10 @@ if ($action === 'search') {
             ['authorName' => $regex],
             ['authorHandle' => $regex]
         ]
-    ], ['sort' => ['createdAt' => -1], 'limit' => 30]) as $pDoc) {
+    ], ['sort' => ['createdAt' => -1], 'limit' => 50]) as $pDoc) {
+        if (!canViewPostDoc($pDoc, $uid, $privacyIndex)) continue;
         $matchedPosts[] = formatPostForViewer($pDoc, $uid);
+        if (count($matchedPosts) >= 30) break;
     }
 
     $matchedCircles = [];
@@ -163,23 +160,29 @@ if ($action === 'user_profile') {
     if (!$target) {
         jsonOut(['ok' => false, 'error' => 'User not found'], 404);
     }
-    $publicUser = sanitizePublicUser($target);
+    $publicUser = sanitizePublicUser($target, $uid);
     $actualId = $publicUser['id'];
-    $followers = $publicUser['followers'] ?? [];
+    $rawFollowers = array_values((array)($target['followers'] ?? []));
+    $isFollowing = ($actualId !== $uid && in_array($uid, $rawFollowers, true));
+    $canView = !empty($publicUser['canViewContent']);
 
     $posts = [];
-    $postFilter = ($actualId === $uid)
-        ? ['authorId' => $actualId]
-        : ['authorId' => $actualId, 'anonymous' => ['$ne' => true]];
-    foreach ($db->posts->find($postFilter, ['sort' => ['createdAt' => -1], 'limit' => 50]) as $doc) {
-        $posts[] = formatPostForViewer($doc, $uid);
+    if ($canView) {
+        $postFilter = ($actualId === $uid)
+            ? ['authorId' => $actualId]
+            : ['authorId' => $actualId, 'anonymous' => ['$ne' => true]];
+        foreach ($db->posts->find($postFilter, ['sort' => ['createdAt' => -1], 'limit' => 50]) as $doc) {
+            $posts[] = formatPostForViewer($doc, $uid);
+        }
     }
 
     jsonOut([
         'ok' => true,
         'profile' => $publicUser,
         'isSelf' => ($actualId === $uid),
-        'isFollowing' => in_array($uid, $followers, true),
+        'isFollowing' => $isFollowing,
+        'hasPendingRequest' => !empty($publicUser['hasPendingRequest']),
+        'canViewContent' => $canView,
         'posts' => $posts
     ]);
 }
@@ -196,21 +199,124 @@ if ($action === 'toggle_follow') {
         jsonOut(['ok' => false, 'error' => 'User not found'], 404);
     }
     $followers = array_values((array)($target['followers'] ?? []));
+    $requests = array_values((array)($target['followRequests'] ?? []));
+    $isPrivate = !empty($target['isPrivate']);
+
     if (in_array($uid, $followers, true)) {
         $db->users->updateOne(['_id' => $targetId], ['$pull' => ['followers' => $uid]]);
         $db->users->updateOne(['_id' => $uid], ['$pull' => ['following' => $targetId]]);
+        $status = 'none';
         $following = false;
+        $requested = false;
+    } elseif ($isPrivate) {
+        if (in_array($uid, $requests, true)) {
+            $db->users->updateOne(['_id' => $targetId], ['$pull' => ['followRequests' => $uid]]);
+            $db->notifications->deleteMany([
+                'userId' => $targetId,
+                'type' => 'follow_request',
+                'fromUserId' => $uid
+            ]);
+            $status = 'none';
+            $following = false;
+            $requested = false;
+        } else {
+            $db->users->updateOne(['_id' => $targetId], ['$addToSet' => ['followRequests' => $uid]]);
+            $db->notifications->deleteMany([
+                'userId' => $targetId,
+                'type' => 'follow_request',
+                'fromUserId' => $uid
+            ]);
+            $db->notifications->insertOne([
+                '_id' => uid('n'),
+                'userId' => $targetId,
+                'type' => 'follow_request',
+                'fromUserId' => $uid,
+                'fromName' => (string)($user['name'] ?? 'Member'),
+                'fromHandle' => (string)($user['handle'] ?? '@member'),
+                'text' => ($user['name'] ?? 'Member') . ' (' . ($user['handle'] ?? '@member') . ') requested to follow you',
+                'time' => date('g:i A'),
+                'unread' => true,
+                'createdAt' => new MongoDB\BSON\UTCDateTime()
+            ]);
+            $status = 'requested';
+            $following = false;
+            $requested = true;
+        }
     } else {
         $db->users->updateOne(['_id' => $targetId], ['$addToSet' => ['followers' => $uid]]);
         $db->users->updateOne(['_id' => $uid], ['$addToSet' => ['following' => $targetId]]);
+        $db->notifications->insertOne([
+            '_id' => uid('n'),
+            'userId' => $targetId,
+            'type' => 'follow',
+            'fromUserId' => $uid,
+            'text' => ($user['name'] ?? 'Member') . ' (' . ($user['handle'] ?? '@member') . ') started following you',
+            'time' => date('g:i A'),
+            'unread' => true,
+            'createdAt' => new MongoDB\BSON\UTCDateTime()
+        ]);
+        $status = 'following';
         $following = true;
+        $requested = false;
     }
+
     $updated = $db->users->findOne(['_id' => $targetId]);
-    $updatedFollowers = $updated ? array_values((array)($updated['followers'] ?? [])) : [];
+    $updatedPublic = $updated ? sanitizePublicUser($updated, $uid) : null;
     jsonOut([
         'ok' => true,
+        'status' => $status,
         'following' => $following,
-        'followers' => $updatedFollowers
+        'requested' => $requested,
+        'followersCount' => $updatedPublic ? $updatedPublic['followersCount'] : 0,
+        'followers' => $updatedPublic ? $updatedPublic['followers'] : [],
+        'profile' => $updatedPublic
+    ]);
+}
+
+if ($action === 'respond_follow_request') {
+    requirePost();
+    requireCsrf();
+
+    $requesterId = trim((string)($body['requesterId'] ?? ''));
+    $decision = trim((string)($body['decision'] ?? ''));
+    if ($requesterId === '' || !in_array($decision, ['accept', 'decline'], true)) {
+        jsonOut(['ok' => false, 'error' => 'Valid requester and decision (accept/decline) are required.'], 422);
+    }
+
+    $requester = $db->users->findOne(['_id' => $requesterId]);
+    $db->users->updateOne(['_id' => $uid], ['$pull' => ['followRequests' => $requesterId]]);
+
+    if ($decision === 'accept' && $requester) {
+        $db->users->updateOne(['_id' => $uid], ['$addToSet' => ['followers' => $requesterId]]);
+        $db->users->updateOne(['_id' => $requesterId], ['$addToSet' => ['following' => $uid]]);
+        $db->notifications->insertOne([
+            '_id' => uid('n'),
+            'userId' => $requesterId,
+            'type' => 'follow_accepted',
+            'fromUserId' => $uid,
+            'text' => ($user['name'] ?? 'Member') . ' accepted your follow request',
+            'time' => date('g:i A'),
+            'unread' => true,
+            'createdAt' => new MongoDB\BSON\UTCDateTime()
+        ]);
+    }
+
+    $db->notifications->deleteMany([
+        'userId' => $uid,
+        'type' => 'follow_request',
+        'fromUserId' => $requesterId
+    ]);
+
+    $freshUser = $db->users->findOne(['_id' => $uid]);
+    $notifications = array_map(
+        fn($n) => normalizeDoc($n),
+        iterator_to_array($db->notifications->find(['userId' => $uid], ['sort' => ['_id' => -1]]))
+    );
+    jsonOut([
+        'ok' => true,
+        'decision' => $decision,
+        'user' => sanitizeUser($freshUser),
+        'notifications' => $notifications
     ]);
 }
 
@@ -291,6 +397,21 @@ if ($action === 'create_room') {
     jsonOut(['ok' => true, 'room' => normalizeDoc($doc)], 201);
 }
 
+function formatRoomDoc(array|object $d): array {
+    $room = normalizeDoc($d);
+    $room['participants'] = array_values((array)($room['participants'] ?? []));
+    $room['moderators'] = array_values((array)($room['moderators'] ?? []));
+    $room['musicPermission'] = (string)($room['musicPermission'] ?? 'everyone');
+    $room['messages'] = array_values((array)($room['messages'] ?? []));
+    $room['nowPlaying'] = normalizeTrack($room['nowPlaying'] ?? null);
+    if (!empty($room['playback']) && is_array($room['playback'])) {
+        $room['playback']['track'] = normalizeTrack($room['playback']['track'] ?? null);
+    } else {
+        $room['playback'] = null;
+    }
+    return $room;
+}
+
 function canUserControlRoomMusic(array $room, string $uid): bool {
     if ((string)($room['hostId'] ?? '') === $uid) return true;
     $perm = (string)($room['musicPermission'] ?? 'everyone');
@@ -302,6 +423,17 @@ function canUserControlRoomMusic(array $room, string $uid): bool {
     return false;
 }
 
+function roomResponsePayload(array $room, string $uid): array {
+    return [
+        'ok' => true,
+        'room' => $room,
+        'serverTimeMs' => (int)round(microtime(true) * 1000),
+        'isHost' => ((string)($room['hostId'] ?? '') === $uid),
+        'isJoined' => in_array($uid, $room['participants'] ?? [], true),
+        'canControlMusic' => canUserControlRoomMusic($room, $uid)
+    ];
+}
+
 if ($action === 'room_state') {
     $roomId = trim((string)($_GET['roomId'] ?? ''));
     if ($roomId === '') {
@@ -311,26 +443,40 @@ if ($action === 'room_state') {
     if (!$roomDoc) {
         jsonOut(['ok' => false, 'error' => 'Room not found'], 404);
     }
-    $db->rooms->updateOne(['_id' => $roomId], ['$addToSet' => ['participants' => $uid]]);
-    $roomDoc = $db->rooms->findOne(['_id' => $roomId]);
-    $room = normalizeDoc($roomDoc);
-    $room['participants'] = array_values((array)($room['participants'] ?? []));
-    $room['moderators'] = array_values((array)($room['moderators'] ?? []));
-    $room['musicPermission'] = (string)($room['musicPermission'] ?? 'everyone');
-    $room['messages'] = array_values((array)($room['messages'] ?? []));
-    $room['nowPlaying'] = normalizeTrack($room['nowPlaying'] ?? null);
-    if (!empty($room['playback']) && is_array($room['playback'])) {
-        $room['playback']['track'] = normalizeTrack($room['playback']['track'] ?? null);
-    } else {
-        $room['playback'] = null;
+    $room = formatRoomDoc($roomDoc);
+    jsonOut(roomResponsePayload($room, $uid));
+}
+
+if ($action === 'join_room') {
+    requirePost();
+    requireCsrf();
+    $roomId = trim((string)($body['roomId'] ?? ''));
+    if ($roomId === '') {
+        jsonOut(['ok' => false, 'error' => 'Room ID is required'], 422);
     }
-    jsonOut([
-        'ok' => true,
-        'room' => $room,
-        'serverTimeMs' => (int)round(microtime(true) * 1000),
-        'isHost' => ((string)($room['hostId'] ?? '') === $uid),
-        'canControlMusic' => canUserControlRoomMusic($room, $uid)
-    ]);
+    $roomDoc = $db->rooms->findOne(['_id' => $roomId]);
+    if (!$roomDoc) {
+        jsonOut(['ok' => false, 'error' => 'Room not found'], 404);
+    }
+    $db->rooms->updateOne(['_id' => $roomId], ['$addToSet' => ['participants' => $uid]]);
+    $updated = $db->rooms->findOne(['_id' => $roomId]);
+    jsonOut(roomResponsePayload(formatRoomDoc($updated), $uid));
+}
+
+if ($action === 'leave_room') {
+    requirePost();
+    requireCsrf();
+    $roomId = trim((string)($body['roomId'] ?? ''));
+    if ($roomId === '') {
+        jsonOut(['ok' => false, 'error' => 'Room ID is required'], 422);
+    }
+    $roomDoc = $db->rooms->findOne(['_id' => $roomId]);
+    if (!$roomDoc) {
+        jsonOut(['ok' => false, 'error' => 'Room not found'], 404);
+    }
+    $db->rooms->updateOne(['_id' => $roomId], ['$pull' => ['participants' => $uid]]);
+    $updated = $db->rooms->findOne(['_id' => $roomId]);
+    jsonOut(roomResponsePayload(formatRoomDoc($updated), $uid));
 }
 
 if ($action === 'room_playback') {

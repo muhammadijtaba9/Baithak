@@ -30,10 +30,13 @@ if ($method === 'GET' && $action === 'list') {
         }
         $filter['$or'] = $or;
     }
-    $cursor = $db->posts->find($filter, ['sort' => ['createdAt' => -1], 'limit' => 60]);
+    $privacyIndex = buildUserPrivacyIndex($db);
+    $cursor = $db->posts->find($filter, ['sort' => ['createdAt' => -1], 'limit' => 100]);
     $posts = [];
     foreach ($cursor as $doc) {
+        if (!canViewPostDoc($doc, $uid, $privacyIndex)) continue;
         $posts[] = formatPostForViewer($doc, $uid);
+        if (count($posts) >= 60) break;
     }
     jsonOut(['ok' => true, 'posts' => $posts]);
 }
@@ -100,6 +103,9 @@ if ($action === 'like') {
     if (!$post) {
         jsonOut(['ok' => false, 'error' => 'Post not found'], 404);
     }
+    if (!canViewPostDoc($post, $uid, buildUserPrivacyIndex($db))) {
+        jsonOut(['ok' => false, 'error' => 'This post belongs to a private account.'], 403);
+    }
     $likes = array_values((array)($post['likes'] ?? []));
     if (in_array($uid, $likes, true)) {
         $db->posts->updateOne(['_id' => $postId], ['$pull' => ['likes' => $uid]]);
@@ -123,6 +129,9 @@ if ($action === 'save') {
     $post = $db->posts->findOne(['_id' => $postId]);
     if (!$post) {
         jsonOut(['ok' => false, 'error' => 'Post not found'], 404);
+    }
+    if (!canViewPostDoc($post, $uid, buildUserPrivacyIndex($db))) {
+        jsonOut(['ok' => false, 'error' => 'This post belongs to a private account.'], 403);
     }
     $saved = array_values((array)($post['savedBy'] ?? []));
     if (in_array($uid, $saved, true)) {
@@ -148,6 +157,9 @@ if ($action === 'comment') {
     $post = $db->posts->findOne(['_id' => $postId]);
     if (!$post) {
         jsonOut(['ok' => false, 'error' => 'Post not found'], 404);
+    }
+    if (!canViewPostDoc($post, $uid, buildUserPrivacyIndex($db))) {
+        jsonOut(['ok' => false, 'error' => 'This post belongs to a private account.'], 403);
     }
     $comment = [
         'id' => uid('cm'),
