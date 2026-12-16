@@ -166,7 +166,8 @@ if ($action === 'comment') {
         'userId' => $uid,
         'userName' => $user['name'] ?? 'Member',
         'text' => mb_substr($text, 0, 1000),
-        'time' => 'Just now'
+        'time' => 'Just now',
+        'createdAt' => gmdate('c')
     ];
     $db->posts->updateOne(['_id' => $postId], ['$push' => ['comments' => $comment]]);
     jsonOut(['ok' => true, 'comment' => $comment]);

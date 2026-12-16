@@ -72,7 +72,8 @@ if ($action === 'bootstrap') {
         'stories' => $stories,
         'rooms' => $rooms,
         'circles' => $circles,
-        'notifications' => $notifications
+        'notifications' => $notifications,
+        'dmThreads' => buildDmThreadsForUser($db, $uid)
     ];
 
     if (!empty($_GET['withPosts'])) {
@@ -407,7 +408,7 @@ if ($action === 'create_room') {
             'track' => $track
         ] : null,
         'messages' => [
-            ['id' => uid('rm'), 'userId' => $uid, 'userName' => $user['name'] ?? 'Host', 'text' => 'Room is live! Pull up a chair.', 'time' => date('g:i A')]
+            ['id' => uid('rm'), 'userId' => $uid, 'userName' => $user['name'] ?? 'Host', 'text' => 'Room is live! Pull up a chair.', 'time' => date('g:i A'), 'createdAt' => gmdate('c')]
         ],
         'createdAt' => new MongoDB\BSON\UTCDateTime()
     ];
@@ -548,7 +549,8 @@ if ($action === 'room_playback') {
                 'userId' => $uid,
                 'userName' => $user['name'] ?? 'Host',
                 'text' => 'Now playing: ' . $track['title'] . ($track['artist'] !== '' ? ' — ' . $track['artist'] : ''),
-                'time' => date('g:i A')
+                'time' => date('g:i A'),
+                'createdAt' => gmdate('c')
             ]
         ];
     }
@@ -622,7 +624,8 @@ if ($action === 'room_message') {
         'userId' => $uid,
         'userName' => $user['name'] ?? 'Member',
         'text' => $text !== '' ? mb_substr($text, 0, 1000) : ('Queued track: ' . $track['title'] . ($track['artist'] !== '' ? ' — ' . $track['artist'] : '')),
-        'time' => date('g:i A')
+        'time' => date('g:i A'),
+        'createdAt' => gmdate('c')
     ];
     $update = ['$push' => ['messages' => $msg], '$addToSet' => ['participants' => $uid]];
     $nowMs = (int)round(microtime(true) * 1000);
@@ -663,6 +666,37 @@ if ($action === 'toggle_circle') {
         $joined = true;
     }
     jsonOut(['ok' => true, 'joined' => $joined]);
+}
+
+function buildDmThreadsForUser(object $db, string $uid): array {
+    $cursor = $db->messages->find(
+        ['$or' => [['fromId' => $uid], ['toId' => $uid]]],
+        ['sort' => ['createdAt' => -1]]
+    );
+    $threads = [];
+    $seenPeers = [];
+    foreach ($cursor as $doc) {
+        $m = normalizeDoc($doc);
+        $fromId = (string)($m['fromId'] ?? '');
+        $toId = (string)($m['toId'] ?? '');
+        $peerId = ($fromId === $uid) ? $toId : $fromId;
+        if ($peerId === '' || $peerId === $uid || isset($seenPeers[$peerId])) {
+            continue;
+        }
+        $seenPeers[$peerId] = true;
+        $threads[] = [
+            'peerId' => $peerId,
+            'lastText' => (string)($m['text'] ?? ''),
+            'lastFromId' => $fromId,
+            'lastTime' => (string)($m['time'] ?? ''),
+            'createdAt' => $m['createdAt'] ?? null,
+        ];
+    }
+    return $threads;
+}
+
+if ($action === 'dm_threads') {
+    jsonOut(['ok' => true, 'threads' => buildDmThreadsForUser($db, $uid)]);
 }
 
 if ($action === 'messages') {
@@ -712,7 +746,11 @@ if ($action === 'send_message') {
         'createdAt' => new MongoDB\BSON\UTCDateTime()
     ];
     $db->messages->insertOne($doc);
-    jsonOut(['ok' => true, 'message' => normalizeDoc($doc)], 201);
+    jsonOut([
+        'ok' => true,
+        'message' => normalizeDoc($doc),
+        'threads' => buildDmThreadsForUser($db, $uid)
+    ], 201);
 }
 
 if ($action === 'mark_notifications_read') {

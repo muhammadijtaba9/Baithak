@@ -23,8 +23,10 @@
     followModal: null,
     activeRoomId: null,
     activeRoomAccess: { isHost: false, canControlMusic: true, isJoined: false },
-    activePeerId: 'u_zoya',
+    activePeerId: null,
+    dmThreads: [],
     dmMessages: [],
+    dmSearch: '',
     lang: 'en',
     theme: localStorage.getItem('baithak_theme') || 'light',
     nowPlaying: null,
@@ -163,6 +165,27 @@
     const m = Math.floor(s / 60);
     const r = s % 60;
     return `${m}:${r < 10 ? '0' : ''}${r}`;
+  }
+
+  function formatLocalTime(iso, fallback = '') {
+    if (!iso) return fallback || '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return fallback || '';
+    return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  }
+
+  function formatLocalThreadTime(iso, fallback = '') {
+    if (!iso) return fallback || '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return fallback || '';
+    const now = new Date();
+    const sameDay = d.getFullYear() === now.getFullYear()
+      && d.getMonth() === now.getMonth()
+      && d.getDate() === now.getDate();
+    if (sameDay) {
+      return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    }
+    return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
   }
 
   function extractSpotifyTrackId(track) {
@@ -914,10 +937,14 @@
 
   function startDmPolling() {
     stopDmPolling();
-    if (state.route !== 'messages' || !state.activePeerId || state.loggedOut) return;
+    if (state.route !== 'messages' || state.loggedOut) return;
     dmPollTimer = setInterval(() => {
-      if (state.route === 'messages' && state.activePeerId && !state.loggedOut) {
-        loadMessages(state.activePeerId, { silent: true });
+      if (state.route === 'messages' && !state.loggedOut) {
+        if (state.activePeerId) {
+          loadMessages(state.activePeerId, { silent: true });
+        } else {
+          loadDmThreads({ silent: true });
+        }
       } else {
         stopDmPolling();
       }
@@ -1046,15 +1073,12 @@
       state.rooms = data.rooms || [];
       state.circles = data.circles || [];
       state.notifications = data.notifications || [];
+      state.dmThreads = data.dmThreads || [];
       if (Array.isArray(data.posts)) {
         state.posts = data.posts;
       }
       if (!state.activeRoomId && state.rooms.length) {
         state.activeRoomId = state.rooms[0].id;
-      }
-      const peers = state.users.filter(x => x.id !== state.user.id);
-      if (peers.length && !peers.some(x => x.id === state.activePeerId)) {
-        state.activePeerId = peers[0].id;
       }
     } else if (data.error) {
       toast(data.error);
@@ -1145,6 +1169,21 @@
       state.route = 'home';
     }
     render();
+  }
+
+  async function loadDmThreads(opts = {}) {
+    const data = await api('/api/social.php?action=dm_threads');
+    if (!data.ok || state.route !== 'messages') return;
+    const prevSig = JSON.stringify(state.dmThreads || []);
+    state.dmThreads = data.threads || [];
+    const nextSig = JSON.stringify(state.dmThreads);
+    if (opts.silent && prevSig === nextSig) return;
+    const itemsEl = document.getElementById('dmThreadItems');
+    if (itemsEl) {
+      itemsEl.innerHTML = renderDmThreadItemsHtml();
+    } else {
+      render();
+    }
   }
 
   async function loadMessages(peerId, opts = {}) {
@@ -1299,7 +1338,7 @@
               ${p.verified ? '<span style="color:var(--teal);font-size:12px">✔</span>' : ''}
               <span class="mood-chip">${esc(p.mood || 'Chill')}</span>
             </div>
-            <span class="meta">${esc(p.authorHandle)} • ${esc(p.circle || 'General')}</span>
+            <span class="meta">${esc(p.authorHandle)} • ${esc(p.circle || 'General')}${p.createdAt ? ' • ' + esc(formatLocalThreadTime(p.createdAt)) : ''}</span>
           </div>
         </div>
         <div class="post-copy">${esc(p.text)}</div>
@@ -1323,7 +1362,7 @@
             <div class="comment-row">
               <div class="bubble">
                 ${c.userId ? `<button type="button" class="author-link" data-view-user="${esc(c.userId)}"><strong>${esc(c.userName)}</strong></button>` : `<strong>${esc(c.userName)}</strong>`}
-                <span style="color:var(--muted);font-size:11px">${esc(c.time)}</span>
+                <span style="color:var(--muted);font-size:11px">${esc(formatLocalTime(c.createdAt, c.time))}</span>
                 <p style="margin:3px 0 0">${esc(c.text)}</p>
               </div>
             </div>
@@ -1373,7 +1412,6 @@
             <span>${esc(u.handle)}</span>
           </div>
         </button>
-        <div class="nav-label">Navigation</div>
         <nav class="main-nav">
           ${navItems.map(item => `
             <button type="button" class="nav-item ${state.route === item.id ? 'active' : ''}" data-route="${item.id}">
@@ -1717,7 +1755,7 @@
       <div class="room-msg">
         <div class="bubble">
           ${m.userId ? `<button type="button" class="author-link" data-view-user="${esc(m.userId)}"><strong>${esc(m.userName)}</strong></button>` : `<strong>${esc(m.userName)}</strong>`}
-          <span style="font-size:10px;color:var(--muted)">${esc(m.time)}</span>
+          <span style="font-size:10px;color:var(--muted)">${esc(formatLocalTime(m.createdAt, m.time))}</span>
           <div>${esc(m.text)}</div>
         </div>
       </div>
@@ -1886,11 +1924,19 @@
   function renderDmHeaderHtml(activePeer) {
     return `
       ${activePeer ? `
-        <button type="button" class="author-link" data-view-user="${esc(activePeer.id)}" title="View profile">
-          ${avatarHtml(activePeer.name, activePeer.color, 32)}
-          <strong>${esc(activePeer.name)}</strong>
-        </button>
-      ` : '<strong>Chat</strong>'}
+        <div style="display:flex;align-items:center;gap:10px;min-width:0">
+          <button type="button" class="icon-btn dm-back-btn" id="dmBackBtn" title="All messages" aria-label="Back to messages">
+            <i data-lucide="arrow-left"></i>
+          </button>
+          <button type="button" class="author-link" data-view-user="${esc(activePeer.id)}" title="View profile" style="min-width:0">
+            ${avatarHtml(activePeer.name, activePeer.color, 34)}
+            <div style="min-width:0">
+              <strong style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(activePeer.name)}</strong>
+              <span style="display:block;font-size:11px;color:var(--muted);font-weight:500">${esc(activePeer.handle || '')}</span>
+            </div>
+          </button>
+        </div>
+      ` : '<strong>Messages</strong>'}
     `;
   }
 
@@ -1901,43 +1947,141 @@
     return state.dmMessages.map(m => `
       <div class="chat-msg ${m.fromId === state.user.id ? 'mine' : ''}">
         <div>${esc(m.text)}</div>
-        <div style="font-size:10px;opacity:.7;margin-top:4px">${esc(m.time)}</div>
+        <div style="font-size:10px;opacity:.72;margin-top:4px">${esc(formatLocalTime(m.createdAt, m.time))}</div>
       </div>
     `).join('');
   }
 
+  function renderDmThreadItemsHtml() {
+    const myId = state.user ? state.user.id : '';
+    const peers = state.users.filter(u => u.id !== myId);
+    const q = (state.dmSearch || '').trim().toLowerCase();
+    const threads = Array.isArray(state.dmThreads) ? state.dmThreads : [];
+
+    if (q) {
+      const matched = peers.filter(p =>
+        (p.name || '').toLowerCase().includes(q) || (p.handle || '').toLowerCase().includes(q)
+      );
+      if (!matched.length) {
+        return `<div style="padding:20px 16px;color:var(--muted);font-size:12.5px;text-align:center">No people match "${esc(state.dmSearch)}".</div>`;
+      }
+      return matched.map(p => {
+        const th = threads.find(t => t.peerId === p.id);
+        const snippet = th
+          ? ((th.lastFromId === myId ? 'You: ' : '') + th.lastText)
+          : (p.handle || 'Start a chat');
+        const timeStr = th ? formatLocalThreadTime(th.createdAt, th.lastTime) : '';
+        return `
+          <button type="button" class="thread-row ${state.activePeerId === p.id ? 'active' : ''}" data-select-peer="${esc(p.id)}">
+            ${avatarHtml(p.name, p.color, 44)}
+            <div class="thread-meta">
+              <div class="thread-top">
+                <strong>${esc(p.name)}</strong>
+                ${timeStr ? `<span class="thread-time">${esc(timeStr)}</span>` : ''}
+              </div>
+              <span class="thread-preview">${esc(snippet)}</span>
+            </div>
+          </button>
+        `;
+      }).join('');
+    }
+
+    const displayThreads = [...threads];
+    if (state.activePeerId && !displayThreads.some(t => t.peerId === state.activePeerId)) {
+      displayThreads.unshift({
+        peerId: state.activePeerId,
+        lastText: 'New conversation',
+        lastFromId: '',
+        lastTime: '',
+        createdAt: null
+      });
+    }
+
+    if (!displayThreads.length) {
+      return `
+        <div style="padding:26px 18px;text-align:center">
+          <div style="font-size:28px;margin-bottom:6px">💬</div>
+          <strong style="display:block;font-size:13.5px;margin-bottom:4px">No recent chats yet</strong>
+          <p style="margin:0 0 12px;color:var(--muted);font-size:12px">Search a person above to send your first message.</p>
+          ${peers.slice(0, 4).map(p => `
+            <button type="button" class="thread-row" data-select-peer="${esc(p.id)}" style="text-align:left">
+              ${avatarHtml(p.name, p.color, 36)}
+              <div class="thread-meta">
+                <div class="thread-top"><strong>${esc(p.name)}</strong></div>
+                <span class="thread-preview">Tap to message ${esc(p.handle)}</span>
+              </div>
+            </button>
+          `).join('')}
+        </div>
+      `;
+    }
+
+    return displayThreads.map(th => {
+      const p = peers.find(x => x.id === th.peerId);
+      if (!p) return '';
+      const snippet = (th.lastFromId === myId ? 'You: ' : '') + (th.lastText || '');
+      const timeStr = formatLocalThreadTime(th.createdAt, th.lastTime);
+      return `
+        <button type="button" class="thread-row ${state.activePeerId === p.id ? 'active' : ''}" data-select-peer="${esc(p.id)}">
+          ${avatarHtml(p.name, p.color, 44)}
+          <div class="thread-meta">
+            <div class="thread-top">
+              <strong>${esc(p.name)}</strong>
+              ${timeStr ? `<span class="thread-time">${esc(timeStr)}</span>` : ''}
+            </div>
+            <span class="thread-preview">${esc(snippet)}</span>
+          </div>
+        </button>
+      `;
+    }).join('');
+  }
+
   function renderMessages() {
-    const peers = state.users.filter(u => u.id !== (state.user && state.user.id));
-    const activePeer = peers.find(p => p.id === state.activePeerId) || peers[0];
-    if (activePeer) state.activePeerId = activePeer.id;
+    const myId = state.user ? state.user.id : '';
+    const peers = state.users.filter(u => u.id !== myId);
+    const activePeer = state.activePeerId ? peers.find(p => p.id === state.activePeerId) || null : null;
     lastDmSignature = (state.activePeerId || '') + '|' + state.dmMessages.map(m => m.id).join(',');
 
     return `
       <div class="content-grid single">
-        <div class="messages-layout">
+        <div class="messages-layout ${activePeer ? 'has-active-chat' : ''}">
           <div class="thread-list" id="dmThreadList">
-            <div style="padding:16px;font-weight:800;border-bottom:1px solid var(--line)">Direct Messages</div>
-            ${peers.map(p => `
-              <button type="button" class="thread-row ${activePeer && activePeer.id === p.id ? 'active' : ''}" data-select-peer="${esc(p.id)}">
-                ${avatarHtml(p.name, p.color, 40)}
-                <div>
-                  <strong style="font-size:13px">${esc(p.name)}</strong>
-                  <span style="font-size:11px;color:var(--muted)">${esc(p.handle)}</span>
-                </div>
-              </button>
-            `).join('')}
+            <div class="dm-list-head">
+              <div>
+                <strong>Messages</strong>
+                <span style="display:block;font-size:11px;color:var(--muted)">${esc((state.user && state.user.handle) || '')}</span>
+              </div>
+            </div>
+            <div class="dm-search-box">
+              <i data-lucide="search"></i>
+              <input type="text" id="dmSearchInput" placeholder="Search chats or people…" value="${esc(state.dmSearch)}">
+            </div>
+            <div class="dm-thread-items" id="dmThreadItems">
+              ${renderDmThreadItemsHtml()}
+            </div>
           </div>
           <div class="chat-panel">
-            <div id="dmChatHeader" style="padding:14px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px;justify-content:space-between">
-              ${renderDmHeaderHtml(activePeer)}
-            </div>
-            <div class="chat-log" id="dmChatLog">
-              ${renderDmChatLogHtml()}
-            </div>
-            <form class="chat-compose" id="dmForm">
-              <input type="text" id="dmInput" placeholder="Write a direct message…" required>
-              <button class="btn btn-sm btn-teal" type="submit">Send</button>
-            </form>
+            ${activePeer ? `
+              <div id="dmChatHeader" style="padding:12px 16px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px;justify-content:space-between">
+                ${renderDmHeaderHtml(activePeer)}
+              </div>
+              <div class="chat-log" id="dmChatLog">
+                ${renderDmChatLogHtml()}
+              </div>
+              <form class="chat-compose" id="dmForm">
+                <input type="text" id="dmInput" placeholder="Message ${esc(activePeer.name.split(' ')[0])}…" required>
+                <button class="btn btn-sm btn-teal" type="submit">Send</button>
+              </form>
+            ` : `
+              <div class="dm-empty-panel">
+                <div class="dm-empty-icon"><i data-lucide="send"></i></div>
+                <h3 style="margin:0 0 6px;font-family:'Playfair Display',serif;font-size:20px">Your Messages</h3>
+                <p style="margin:0 0 16px;color:var(--muted);font-size:13px;max-width:290px">
+                  Select a recent conversation on the left or search someone to start a new chat.
+                </p>
+                <button type="button" class="btn btn-sm btn-teal" id="focusDmSearchBtn">New Message</button>
+              </div>
+            `}
           </div>
         </div>
       </div>
@@ -1945,13 +2089,18 @@
   }
 
   function updateMessagesViewInPlace() {
-    const peers = state.users.filter(u => u.id !== (state.user && state.user.id));
-    const activePeer = peers.find(p => p.id === state.activePeerId) || peers[0];
-    document.querySelectorAll('#dmThreadList .thread-row').forEach(btn => {
-      btn.classList.toggle('active', btn.getAttribute('data-select-peer') === (activePeer && activePeer.id));
-    });
+    const myId = state.user ? state.user.id : '';
+    const peers = state.users.filter(u => u.id !== myId);
+    const activePeer = state.activePeerId ? peers.find(p => p.id === state.activePeerId) || null : null;
+    const itemsEl = document.getElementById('dmThreadItems');
+    if (itemsEl) {
+      itemsEl.innerHTML = renderDmThreadItemsHtml();
+    }
     const header = document.getElementById('dmChatHeader');
-    if (header) header.innerHTML = renderDmHeaderHtml(activePeer);
+    if (header) {
+      header.innerHTML = renderDmHeaderHtml(activePeer);
+      if (window.lucide) lucide.createIcons();
+    }
     const log = document.getElementById('dmChatLog');
     if (log) {
       log.innerHTML = renderDmChatLogHtml();
@@ -2036,7 +2185,7 @@
           ${visibleNotifs.length === 0 ? `<p style="margin:10px 0 0;color:var(--muted);font-size:13px">No notifications yet.</p>` : visibleNotifs.map(n => `
             <div style="padding:12px 0;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:12px">
               <span style="${n.unread ? 'font-weight:700' : ''}">${n.unread ? '<span style="color:var(--saffron);margin-right:6px">●</span>' : ''}${esc(n.text)}</span>
-              <small style="color:var(--muted);white-space:nowrap">${esc(n.time)}</small>
+              <small style="color:var(--muted);white-space:nowrap">${esc(formatLocalTime(n.createdAt, n.time))}</small>
             </div>
           `).join('')}
         </div>
@@ -3058,11 +3207,28 @@
     const msgUserBtn = e.target.closest('[data-message-user]');
     if (msgUserBtn) {
       state.activePeerId = msgUserBtn.getAttribute('data-message-user');
+      state.dmSearch = '';
+      state.dmMessages = [];
       state.route = 'messages';
       stopRoomPolling();
       render();
-      await loadMessages(state.activePeerId);
+      await Promise.all([loadDmThreads(), loadMessages(state.activePeerId)]);
       startDmPolling();
+      return;
+    }
+
+    if (e.target.closest('#dmBackBtn')) {
+      state.activePeerId = null;
+      state.dmMessages = [];
+      render();
+      loadDmThreads({ silent: true });
+      startDmPolling();
+      return;
+    }
+
+    if (e.target.closest('#focusDmSearchBtn')) {
+      const inp = document.getElementById('dmSearchInput');
+      if (inp) inp.focus();
       return;
     }
 
@@ -3074,8 +3240,11 @@
       if (nextRoute !== 'messages') stopDmPolling();
 
       if (nextRoute === 'messages') {
+        state.activePeerId = null;
+        state.dmMessages = [];
+        state.dmSearch = '';
         render();
-        await loadMessages(state.activePeerId);
+        await loadDmThreads();
         startDmPolling();
       } else if (nextRoute === 'rooms' && state.activeRoomId) {
         render();
@@ -3133,7 +3302,10 @@
       state.modal = null;
       state.followModal = null;
       state.posts = [];
+      state.activePeerId = null;
+      state.dmThreads = [];
       state.dmMessages = [];
+      state.dmSearch = '';
       state.notifications = [];
       state.search = '';
       state.viewingProfile = null;
@@ -3763,6 +3935,10 @@
     const peerBtn = e.target.closest('[data-select-peer]');
     if (peerBtn) {
       const peerId = peerBtn.getAttribute('data-select-peer');
+      state.activePeerId = peerId;
+      state.dmSearch = '';
+      state.dmMessages = [];
+      render();
       await loadMessages(peerId);
       startDmPolling();
       return;
@@ -3855,13 +4031,16 @@
     if (e.target.id === 'dmForm') {
       const input = document.getElementById('dmInput');
       const text = input.value.trim();
-      if (!text) return;
+      if (!text || !state.activePeerId) return;
       const res = await api('/api/social.php?action=send_message', {
         method: 'POST',
         body: { peerId: state.activePeerId, text }
       });
       if (res.ok) {
         input.value = '';
+        if (Array.isArray(res.threads)) {
+          state.dmThreads = res.threads;
+        }
         await loadMessages(state.activePeerId);
         input.focus();
       } else {
@@ -4089,6 +4268,10 @@
       const val = e.target.value;
       clearTimeout(searchTimer);
       searchTimer = setTimeout(() => runGlobalSearch(val), 250);
+    } else if (e.target.id === 'dmSearchInput') {
+      state.dmSearch = e.target.value;
+      const itemsEl = document.getElementById('dmThreadItems');
+      if (itemsEl) itemsEl.innerHTML = renderDmThreadItemsHtml();
     } else if (e.target.id === 'spotifyQueryInput') {
       const q = e.target.value;
       state.spotifyQuery = q;
