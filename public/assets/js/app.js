@@ -41,6 +41,7 @@
     loopAudio: true,
     modal: null,
     viewingStoryId: null,
+    showStoryViewers: false,
     selectedTrack: null,
     selectedPhotoName: '',
     selectedPhotoPreviewUrl: '',
@@ -1615,10 +1616,52 @@
     `;
   }
 
+  function getActiveStories() {
+    const now = Date.now();
+    return (state.stories || []).filter(s => !s.expiresAtMs || Number(s.expiresAtMs) > now);
+  }
+
+  async function markStoryViewed(storyId) {
+    if (!storyId || !state.user) return;
+    const uId = state.user.id;
+    const s = state.stories.find(x => x.id === storyId);
+    if (s) {
+      s.seenBy = Array.isArray(s.seenBy) ? s.seenBy : [];
+      if (!s.seenBy.includes(uId)) {
+        s.seenBy.push(uId);
+        const itemEl = document.querySelector(`.story-item[data-view-story="${CSS.escape(storyId)}"]`);
+        if (itemEl) {
+          itemEl.classList.add('seen');
+          const ring = itemEl.querySelector('.story-ring');
+          if (ring) ring.classList.add('seen');
+        }
+      }
+    }
+    const res = await api('/api/social.php?action=view_story', {
+      method: 'POST',
+      body: { storyId }
+    });
+    if (res.ok && res.story) {
+      const idx = state.stories.findIndex(x => x.id === storyId);
+      if (idx >= 0) state.stories[idx] = res.story;
+      if (state.modal === 'view_story' && state.viewingStoryId === storyId) {
+        renderModal();
+      }
+    } else if (res.expired) {
+      state.stories = state.stories.filter(x => x.id !== storyId);
+      if (state.modal === 'view_story' && state.viewingStoryId === storyId) {
+        state.modal = null;
+        renderModal();
+      }
+      render();
+    }
+  }
+
   function renderHome() {
     const u = state.user || { name: 'Friend', color: '#0E8A8C' };
     const moods = ['All', 'Chill', 'Curious', 'Focus', 'Need Advice'];
     const moodLabel = (m) => t('mood_' + m.replace(/\s+/g, ''), m);
+    const activeStories = getActiveStories();
     return `
       <div class="content-grid">
         <div>
@@ -1636,15 +1679,18 @@
                 <div class="story-ring story-add"><span class="init">+</span></div>
                 <span>${esc(t('add_story', 'Add Story'))}</span>
               </div>
-              ${state.stories.map(s => `
-                <div class="story-item" data-view-story="${esc(s.id)}">
-                  <div class="story-ring">
-                    <span class="init" style="background:${esc(s.userColor || '#0E8A8C')}">${esc((s.userName || 'S')[0])}</span>
-                    <b></b>
+              ${activeStories.map(s => {
+                const isSeen = (s.seenBy || []).includes(u.id);
+                return `
+                  <div class="story-item ${isSeen ? 'seen' : ''}" data-view-story="${esc(s.id)}">
+                    <div class="story-ring ${isSeen ? 'seen' : ''}">
+                      <span class="init" style="background:${esc(s.userColor || '#0E8A8C')}">${esc((s.userName || 'S')[0])}</span>
+                      <b></b>
+                    </div>
+                    <span>${esc(s.userName)}</span>
                   </div>
-                  <span>${esc(s.userName)}</span>
-                </div>
-              `).join('')}
+                `;
+              }).join('')}
             </div>
           </div>
 
@@ -2958,19 +3004,24 @@
         <div class="modal-backdrop" id="closeModalBackdrop">
           <div class="modal">
             <div class="modal-head">
-              <h2>Share a Story</h2>
+              <h2>Share a Story (24h)</h2>
               <button type="button" class="icon-btn" id="closeModalBtn" title="Close">✕</button>
             </div>
             <form id="createStoryForm">
-              <div class="field"><label>Story Caption</label><input type="text" name="caption" placeholder="Write a quick update or verse…" required></div>
+              <div class="field"><label>Story Caption</label><input type="text" name="caption" placeholder="Write a quick update or verse…"></div>
+              <div class="field">
+                <label>Optional Photo</label>
+                <input type="file" id="storyImageFile" accept="image/*">
+              </div>
               <button class="btn btn-teal" style="width:100%" type="submit">Share Story</button>
             </form>
           </div>
         </div>
       `;
     } else if (state.modal === 'view_story') {
-      const idx = state.stories.findIndex(x => x.id === state.viewingStoryId);
-      const s = state.stories[idx] || state.stories[0];
+      const activeStories = getActiveStories();
+      const idx = activeStories.findIndex(x => x.id === state.viewingStoryId);
+      const s = activeStories[idx] || activeStories[0];
       if (!s) {
         state.modal = null;
         document.documentElement.classList.remove('modal-open');
@@ -2978,26 +3029,84 @@
         wrap.innerHTML = '';
         return;
       }
+      const u = state.user || {};
+      const isAuthor = s.userId === u.id;
+      const likes = Array.isArray(s.likes) ? s.likes : [];
+      const isLiked = likes.includes(u.id);
+      const replies = Array.isArray(s.replies) ? s.replies : [];
+      const rawViewers = Array.isArray(s.seenBy) ? s.seenBy : [];
+      const viewers = rawViewers.filter(id => id !== s.userId);
+      const viewerUsers = viewers.map(id => state.users.find(x => x.id === id) || { id, name: 'Baithak Member', handle: '', color: '#0E8A8C' });
+      const timeLabel = s.createdAt ? formatLocalTime(s.createdAt, 'Just now') : 'Story';
+      const remLabel = s.expiresAtMs ? formatCountdown(s.expiresAtMs) : '';
+
       wrap.innerHTML = `
         <div class="modal-backdrop" id="closeModalBackdrop">
           <div class="modal">
             <div class="modal-head">
-              <div style="display:flex;align-items:center;gap:10px">
+              <button type="button" class="author-link" data-view-user="${esc(s.userId)}" style="min-width:0">
                 ${avatarHtml(s.userName, s.userColor || '#0E8A8C', 40)}
-                <div>
+                <div style="min-width:0">
                   <strong style="display:block;font-size:15px">${esc(s.userName)}</strong>
-                  <span style="font-size:11px;color:var(--muted)">Story</span>
+                  <span style="font-size:11px;color:var(--muted)">${esc(timeLabel)}${remLabel ? ' • ⏱ ' + esc(remLabel) : ''}</span>
                 </div>
+              </button>
+              <div style="display:flex;gap:6px;align-items:center">
+                ${isAuthor ? `<button type="button" class="icon-btn" id="deleteStoryBtn" data-story-id="${esc(s.id)}" title="Delete story" style="color:var(--danger)">🗑️</button>` : ''}
+                <button type="button" class="icon-btn" id="closeModalBtn" title="Close">✕</button>
               </div>
-              <button type="button" class="icon-btn" id="closeModalBtn" title="Close">✕</button>
             </div>
-            <div style="padding:28px 22px;border-radius:18px;background:linear-gradient(135deg, var(--teal-btn), #111A1B);color:#FAF6EE;font-size:17px;line-height:1.6;text-align:center;margin-bottom:14px">
+
+            <div style="padding:26px 20px;border-radius:18px;background:linear-gradient(135deg, var(--teal-btn), #111A1B);color:#FAF6EE;font-size:17px;line-height:1.6;text-align:center;margin-bottom:12px">
               ${s.image && safeUrl(s.image) ? `<img src="${esc(safeUrl(s.image))}" style="max-height:240px;border-radius:12px;margin-bottom:12px;display:block;margin-inline:auto">` : ''}
-              <div>${esc(s.caption)}</div>
+              ${s.caption ? `<div>${esc(s.caption)}</div>` : ''}
             </div>
+
+            <div class="story-actions-bar">
+              <button type="button" class="story-action-btn ${isLiked ? 'liked' : ''}" data-like-story="${esc(s.id)}">
+                ${isLiked ? '♥' : '♡'} <span>${likes.length}</span>
+              </button>
+              <button type="button" class="story-action-btn" id="toggleStoryViewersBtn">
+                👁️ <span>${viewers.length} ${viewers.length === 1 ? 'view' : 'views'}</span>
+              </button>
+              <span class="story-action-btn" style="cursor:default">
+                💬 <span>${replies.length}</span>
+              </span>
+            </div>
+
+            ${state.showStoryViewers ? `
+              <div class="story-viewers-box">
+                <div style="font-size:11.5px;font-weight:800;margin-bottom:6px;color:var(--muted)">Viewed by (${viewerUsers.length})</div>
+                ${viewerUsers.length === 0 ? `<div style="font-size:12px;color:var(--muted)">No views from others yet.</div>` : viewerUsers.map(vu => `
+                  <div style="display:flex;align-items:center;gap:8px;padding:4px 0">
+                    ${avatarHtml(vu.name, vu.color, 26)}
+                    <span style="font-size:12.5px;font-weight:600">${esc(vu.name)}</span>
+                    <small style="color:var(--muted)">${esc(vu.handle || '')}</small>
+                  </div>
+                `).join('')}
+              </div>
+            ` : ''}
+
+            <div class="story-replies-list" id="storyRepliesList">
+              ${replies.map(r => `
+                <div class="comment-row" style="padding:3px 0">
+                  <div class="bubble">
+                    ${r.userId ? `<button type="button" class="author-link" data-view-user="${esc(r.userId)}"><strong>${esc(r.userName)}</strong></button>` : `<strong>${esc(r.userName)}</strong>`}
+                    <span style="color:var(--muted);font-size:10.5px">${esc(formatLocalTime(r.createdAt, r.time))}</span>
+                    <p style="margin:2px 0 0">${esc(r.text)}</p>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+
+            <form class="comment-input-row" id="replyStoryForm" data-story-id="${esc(s.id)}" style="margin-bottom:12px">
+              <input type="text" id="storyReplyInput" placeholder="Reply to ${esc(s.userName.split(' ')[0])}'s story…" required>
+              <button class="btn btn-sm btn-teal" type="submit">${esc(t('send', 'Send'))}</button>
+            </form>
+
             <div style="display:flex;justify-content:space-between;gap:10px">
               <button type="button" class="btn btn-sm btn-outline" id="prevStoryBtn" ${idx <= 0 ? 'disabled style="opacity:.45"' : ''}>← Previous</button>
-              <button type="button" class="btn btn-sm btn-teal" id="nextStoryBtn" ${idx >= state.stories.length - 1 ? 'disabled style="opacity:.45"' : ''}>Next →</button>
+              <button type="button" class="btn btn-sm btn-teal" id="nextStoryBtn" ${idx >= activeStories.length - 1 ? 'disabled style="opacity:.45"' : ''}>Next →</button>
             </div>
           </div>
         </div>
@@ -3967,18 +4076,71 @@
     const storyBtn = e.target.closest('[data-view-story]');
     if (storyBtn) {
       state.viewingStoryId = storyBtn.getAttribute('data-view-story');
+      state.showStoryViewers = false;
       state.modal = 'view_story';
       renderModal();
+      markStoryViewed(state.viewingStoryId);
       return;
     }
 
     if (e.target.closest('#prevStoryBtn') || e.target.closest('#nextStoryBtn')) {
-      const idx = state.stories.findIndex(x => x.id === state.viewingStoryId);
+      const activeStories = getActiveStories();
+      const idx = activeStories.findIndex(x => x.id === state.viewingStoryId);
       const dir = e.target.closest('#nextStoryBtn') ? 1 : -1;
-      const next = state.stories[idx + dir];
+      const next = activeStories[idx + dir];
       if (next) {
         state.viewingStoryId = next.id;
+        state.showStoryViewers = false;
         renderModal();
+        markStoryViewed(next.id);
+      }
+      return;
+    }
+
+    if (e.target.closest('#toggleStoryViewersBtn')) {
+      state.showStoryViewers = !state.showStoryViewers;
+      renderModal();
+      return;
+    }
+
+    const likeStoryBtn = e.target.closest('[data-like-story]');
+    if (likeStoryBtn && state.user) {
+      const storyId = likeStoryBtn.getAttribute('data-like-story');
+      const uId = state.user.id;
+      const s = state.stories.find(x => x.id === storyId);
+      if (s) {
+        s.likes = Array.isArray(s.likes) ? [...s.likes] : [];
+        const lIdx = s.likes.indexOf(uId);
+        if (lIdx >= 0) s.likes.splice(lIdx, 1);
+        else s.likes.push(uId);
+        renderModal();
+      }
+      const res = await api('/api/social.php?action=like_story', {
+        method: 'POST',
+        body: { storyId }
+      });
+      if (res.ok && res.story) {
+        const idx = state.stories.findIndex(x => x.id === storyId);
+        if (idx >= 0) state.stories[idx] = res.story;
+        if (state.modal === 'view_story' && state.viewingStoryId === storyId) renderModal();
+      }
+      return;
+    }
+
+    const delStoryBtn = e.target.closest('#deleteStoryBtn');
+    if (delStoryBtn) {
+      const storyId = delStoryBtn.getAttribute('data-story-id');
+      const res = await api('/api/social.php?action=delete_story', {
+        method: 'POST',
+        body: { storyId }
+      });
+      if (res.ok) {
+        state.stories = state.stories.filter(x => x.id !== storyId);
+        state.modal = null;
+        toast('Story deleted');
+        render();
+      } else {
+        toast(res.error || 'Could not delete story');
       }
       return;
     }
@@ -4802,17 +4964,52 @@
 
     if (e.target.id === 'createStoryForm') {
       const fd = new FormData(e.target);
+      const caption = String(fd.get('caption') || '').trim();
+      const fileInput = document.getElementById('storyImageFile');
+      let image = '';
+      if (fileInput && fileInput.files && fileInput.files[0]) {
+        const upFd = new FormData();
+        upFd.append('file', fileInput.files[0]);
+        const up = await api('/api/social.php?action=upload', { method: 'POST', body: upFd });
+        if (!up.ok || !up.url) {
+          toast(up.error || 'Story image upload failed');
+          return;
+        }
+        image = up.url;
+      }
       const res = await api('/api/social.php?action=create_story', {
         method: 'POST',
-        body: { caption: fd.get('caption') }
+        body: { caption, image }
       });
       if (res.ok) {
         state.modal = null;
         if (res.story) state.stories.unshift(res.story);
-        toast('Story shared!');
+        toast('Story shared for 24 hours!');
         render();
       } else {
         toast(res.error || 'Could not share story');
+      }
+      return;
+    }
+
+    if (e.target.id === 'replyStoryForm') {
+      const storyId = e.target.getAttribute('data-story-id');
+      const input = document.getElementById('storyReplyInput');
+      const text = input ? input.value.trim() : '';
+      if (!storyId || !text) return;
+      const res = await api('/api/social.php?action=reply_story', {
+        method: 'POST',
+        body: { storyId, text }
+      });
+      if (res.ok && res.story) {
+        const idx = state.stories.findIndex(x => x.id === storyId);
+        if (idx >= 0) state.stories[idx] = res.story;
+        toast('Reply sent!');
+        renderModal();
+        const repliesEl = document.getElementById('storyRepliesList');
+        if (repliesEl) repliesEl.scrollTop = repliesEl.scrollHeight;
+      } else {
+        toast(res.error || 'Could not send story reply');
       }
       return;
     }

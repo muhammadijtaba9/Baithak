@@ -24,17 +24,17 @@ if ($action === 'bootstrap') {
     $user = resolveCurrentUser($db);
     $uid = $user['id'];
     purgeExpiredRooms($db);
+    purgeExpiredStories($db);
 
     $rawUsers = iterator_to_array($db->users->find());
     $privacyIndex = buildUserPrivacyIndex($db, $rawUsers);
 
     $stories = [];
     foreach ($db->stories->find([], ['sort' => ['createdAt' => -1], 'limit' => 50]) as $d) {
-        $s = normalizeDoc($d);
+        $s = formatStoryDoc($d);
         if (!canViewAuthorId((string)($s['userId'] ?? ''), $uid, $privacyIndex)) {
             continue;
         }
-        $s['seenBy'] = array_values((array)($s['seenBy'] ?? []));
         $stories[] = $s;
     }
 
@@ -355,9 +355,38 @@ if ($action === 'respond_follow_request') {
     ]);
 }
 
+function formatStoryDoc(array|object $d): array {
+    $s = normalizeDoc($d);
+    $s['seenBy'] = array_values((array)($s['seenBy'] ?? []));
+    $s['likes'] = array_values((array)($s['likes'] ?? []));
+    $s['replies'] = array_values((array)($s['replies'] ?? []));
+    if (empty($s['expiresAtMs']) && !empty($s['createdAt'])) {
+        $ts = strtotime((string)$s['createdAt']);
+        if ($ts !== false) {
+            $s['expiresAtMs'] = ($ts + 86400) * 1000;
+        }
+    }
+    return $s;
+}
+
+function purgeExpiredStories(object $db): void {
+    $nowMs = (int)round(microtime(true) * 1000);
+    foreach ($db->stories->find([]) as $sDoc) {
+        $s = formatStoryDoc($sDoc);
+        $exp = isset($s['expiresAtMs']) ? (int)$s['expiresAtMs'] : 0;
+        if ($exp > 0 && $nowMs >= $exp) {
+            $sId = (string)($s['id'] ?? $s['_id'] ?? '');
+            if ($sId !== '') {
+                $db->stories->deleteOne(['_id' => $sId]);
+            }
+        }
+    }
+}
+
 if ($action === 'create_story') {
     requirePost();
     requireCsrf();
+    purgeExpiredStories($db);
 
     $caption = trim((string)($body['caption'] ?? ''));
     $image = trim((string)($body['image'] ?? ''));
@@ -369,6 +398,7 @@ if ($action === 'create_story') {
         jsonOut(['ok' => false, 'error' => 'Add a caption or image for your story.'], 422);
     }
 
+    $nowMs = (int)round(microtime(true) * 1000);
     $doc = [
         '_id' => uid('s'),
         'userId' => $uid,
@@ -378,10 +408,145 @@ if ($action === 'create_story') {
         'bg' => $bg,
         'image' => $image,
         'seenBy' => [],
+        'likes' => [],
+        'replies' => [],
+        'expiresAtMs' => $nowMs + 86400000,
         'createdAt' => new MongoDB\BSON\UTCDateTime()
     ];
     $db->stories->insertOne($doc);
-    jsonOut(['ok' => true, 'story' => normalizeDoc($doc)], 201);
+    jsonOut(['ok' => true, 'story' => formatStoryDoc($doc)], 201);
+}
+
+if ($action === 'view_story') {
+    requirePost();
+    requireCsrf();
+    purgeExpiredStories($db);
+
+    $storyId = trim((string)($body['storyId'] ?? ''));
+    if ($storyId === '') {
+        jsonOut(['ok' => false, 'error' => 'Story ID is required.'], 422);
+    }
+    $storyDoc = $db->stories->findOne(['_id' => $storyId]);
+    if (!$storyDoc) {
+        jsonOut(['ok' => false, 'expired' => true, 'error' => 'Story expired or not found.'], 404);
+    }
+    $s = formatStoryDoc($storyDoc);
+    if (!canViewAuthorId((string)($s['userId'] ?? ''), $uid, buildUserPrivacyIndex($db))) {
+        jsonOut(['ok' => false, 'error' => 'This story belongs to a private account.'], 403);
+    }
+    $db->stories->updateOne(['_id' => $storyId], ['$addToSet' => ['seenBy' => $uid]]);
+    $updated = $db->stories->findOne(['_id' => $storyId]);
+    jsonOut(['ok' => true, 'story' => formatStoryDoc($updated)]);
+}
+
+if ($action === 'like_story') {
+    requirePost();
+    requireCsrf();
+    purgeExpiredStories($db);
+
+    $storyId = trim((string)($body['storyId'] ?? ''));
+    if ($storyId === '') {
+        jsonOut(['ok' => false, 'error' => 'Story ID is required.'], 422);
+    }
+    $storyDoc = $db->stories->findOne(['_id' => $storyId]);
+    if (!$storyDoc) {
+        jsonOut(['ok' => false, 'expired' => true, 'error' => 'Story expired or not found.'], 404);
+    }
+    $s = formatStoryDoc($storyDoc);
+    if (!canViewAuthorId((string)($s['userId'] ?? ''), $uid, buildUserPrivacyIndex($db))) {
+        jsonOut(['ok' => false, 'error' => 'This story belongs to a private account.'], 403);
+    }
+    $likes = $s['likes'];
+    if (in_array($uid, $likes, true)) {
+        $db->stories->updateOne(['_id' => $storyId], ['$pull' => ['likes' => $uid]]);
+        $liked = false;
+    } else {
+        $db->stories->updateOne(['_id' => $storyId], ['$addToSet' => ['likes' => $uid]]);
+        $liked = true;
+        $authorId = (string)($s['userId'] ?? '');
+        if ($authorId !== '' && $authorId !== $uid) {
+            $db->notifications->insertOne([
+                '_id' => uid('n'),
+                'userId' => $authorId,
+                'type' => 'story_like',
+                'fromUserId' => $uid,
+                'text' => ($user['name'] ?? 'Member') . ' liked your story',
+                'time' => date('g:i A'),
+                'unread' => true,
+                'createdAt' => new MongoDB\BSON\UTCDateTime()
+            ]);
+        }
+    }
+    $updated = $db->stories->findOne(['_id' => $storyId]);
+    $formatted = formatStoryDoc($updated);
+    jsonOut(['ok' => true, 'liked' => $liked, 'likes' => $formatted['likes'], 'story' => $formatted]);
+}
+
+if ($action === 'reply_story') {
+    requirePost();
+    requireCsrf();
+    purgeExpiredStories($db);
+
+    $storyId = trim((string)($body['storyId'] ?? ''));
+    $text = trim((string)($body['text'] ?? ''));
+    if ($storyId === '' || $text === '') {
+        jsonOut(['ok' => false, 'error' => 'Story ID and reply text are required.'], 422);
+    }
+    $storyDoc = $db->stories->findOne(['_id' => $storyId]);
+    if (!$storyDoc) {
+        jsonOut(['ok' => false, 'expired' => true, 'error' => 'Story expired or not found.'], 404);
+    }
+    $s = formatStoryDoc($storyDoc);
+    if (!canViewAuthorId((string)($s['userId'] ?? ''), $uid, buildUserPrivacyIndex($db))) {
+        jsonOut(['ok' => false, 'error' => 'This story belongs to a private account.'], 403);
+    }
+    $reply = [
+        'id' => uid('sr'),
+        'userId' => $uid,
+        'userName' => (string)($user['name'] ?? 'Member'),
+        'userColor' => (string)($user['color'] ?? '#0E8A8C'),
+        'text' => mb_substr($text, 0, 500),
+        'time' => date('g:i A'),
+        'createdAt' => gmdate('c')
+    ];
+    $db->stories->updateOne(['_id' => $storyId], [
+        '$push' => ['replies' => $reply],
+        '$addToSet' => ['seenBy' => $uid]
+    ]);
+    $authorId = (string)($s['userId'] ?? '');
+    if ($authorId !== '' && $authorId !== $uid) {
+        $db->notifications->insertOne([
+            '_id' => uid('n'),
+            'userId' => $authorId,
+            'type' => 'story_reply',
+            'fromUserId' => $uid,
+            'text' => ($user['name'] ?? 'Member') . ' replied to your story: "' . mb_substr($text, 0, 60) . '"',
+            'time' => date('g:i A'),
+            'unread' => true,
+            'createdAt' => new MongoDB\BSON\UTCDateTime()
+        ]);
+    }
+    $updated = $db->stories->findOne(['_id' => $storyId]);
+    jsonOut(['ok' => true, 'reply' => $reply, 'story' => formatStoryDoc($updated)]);
+}
+
+if ($action === 'delete_story') {
+    requirePost();
+    requireCsrf();
+    $storyId = trim((string)($body['storyId'] ?? ''));
+    if ($storyId === '') {
+        jsonOut(['ok' => false, 'error' => 'Story ID is required.'], 422);
+    }
+    $storyDoc = $db->stories->findOne(['_id' => $storyId]);
+    if (!$storyDoc) {
+        jsonOut(['ok' => true]);
+    }
+    $s = formatStoryDoc($storyDoc);
+    if ((string)($s['userId'] ?? '') !== $uid) {
+        jsonOut(['ok' => false, 'error' => 'Only the story author can delete this story.'], 403);
+    }
+    $db->stories->deleteOne(['_id' => $storyId]);
+    jsonOut(['ok' => true, 'deletedStoryId' => $storyId]);
 }
 
 if ($action === 'create_room') {
