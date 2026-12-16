@@ -829,12 +829,12 @@
       };
 
       if (!window.Spotify || !window.Spotify.Player) {
-        const hasTag = !!document.querySelector('script[src*="sdk.scdn.co/player.js"]');
+        const hasTag = !!document.querySelector('script[src*="sdk.scdn.co/spotify-player.js"]');
         if (!hasTag) {
           const s = document.createElement('script');
-          s.src = 'https://sdk.scdn.co/player.js';
+          s.src = 'https://sdk.scdn.co/spotify-player.js';
           s.async = true;
-          s.onerror = () => finish(false, 'Spotify SDK blocked by browser tracking prevention');
+          s.onerror = () => finish(false, 'Spotify SDK blocked or unreachable');
           document.head.appendChild(s);
         }
         pollTimer = setInterval(startSdk, 200);
