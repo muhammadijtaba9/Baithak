@@ -167,12 +167,28 @@ if ($action === 'user_profile') {
     $canView = !empty($publicUser['canViewContent']);
 
     $posts = [];
+    $followerUsers = [];
+    $followingUsers = [];
     if ($canView) {
         $postFilter = ($actualId === $uid)
             ? ['authorId' => $actualId]
             : ['authorId' => $actualId, 'anonymous' => ['$ne' => true]];
         foreach ($db->posts->find($postFilter, ['sort' => ['createdAt' => -1], 'limit' => 50]) as $doc) {
             $posts[] = formatPostForViewer($doc, $uid);
+        }
+        $followerIdSet = array_flip($publicUser['followers'] ?? []);
+        $followingIdSet = array_flip($publicUser['following'] ?? []);
+        if (!empty($followerIdSet) || !empty($followingIdSet)) {
+            foreach ($db->users->find([]) as $uDoc) {
+                $pu = sanitizePublicUser($uDoc, $uid);
+                $puId = $pu['id'] ?? '';
+                if ($puId !== '' && isset($followerIdSet[$puId])) {
+                    $followerUsers[] = $pu;
+                }
+                if ($puId !== '' && isset($followingIdSet[$puId])) {
+                    $followingUsers[] = $pu;
+                }
+            }
         }
     }
 
@@ -183,6 +199,8 @@ if ($action === 'user_profile') {
         'isFollowing' => $isFollowing,
         'hasPendingRequest' => !empty($publicUser['hasPendingRequest']),
         'canViewContent' => $canView,
+        'followerUsers' => $followerUsers,
+        'followingUsers' => $followingUsers,
         'posts' => $posts
     ]);
 }

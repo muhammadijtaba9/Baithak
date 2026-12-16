@@ -14,10 +14,13 @@
     searchLoading: false,
     viewingProfile: null,
     viewingProfilePosts: [],
+    viewingProfileFollowerUsers: [],
+    viewingProfileFollowingUsers: [],
     viewingProfileFollowing: false,
     viewingProfileRequested: false,
     viewingProfileCanView: true,
     viewingProfileLoading: false,
+    followModal: null,
     activeRoomId: null,
     activeRoomAccess: { isHost: false, canControlMusic: true, isJoined: false },
     activePeerId: 'u_zoya',
@@ -41,8 +44,14 @@
     loggedOut: false,
     authTab: 'login',
     authError: '',
+    authSuccess: '',
     pendingEmail: '',
     pendingDelivery: '',
+    forgotEmail: '',
+    forgotDelivery: '',
+    emailChangePending: '',
+    emailChangeDelivery: '',
+    emailChangeError: '',
     csrfToken: '',
     spotifyAuth: { connected: false, isPremium: false, product: '', displayName: '', redirectUri: '' }
   };
@@ -1126,6 +1135,8 @@
     if (data.ok) {
       state.viewingProfile = data.profile;
       state.viewingProfilePosts = data.posts || [];
+      state.viewingProfileFollowerUsers = data.followerUsers || [];
+      state.viewingProfileFollowingUsers = data.followingUsers || [];
       state.viewingProfileFollowing = !!data.isFollowing;
       state.viewingProfileRequested = !!data.hasPendingRequest;
       state.viewingProfileCanView = data.canViewContent !== false;
@@ -1606,8 +1617,8 @@
                 <div style="color:var(--muted);font-size:13px">${esc(pUser.handle)}</div>
                 <div class="profile-stats">
                   <span><b>${posts.length}</b> Posts</span>
-                  <span><b>${followersCount}</b> Followers</span>
-                  <span><b>${followingCount}</b> Following</span>
+                  <button type="button" class="stat-btn" data-open-follow-list="followers" data-follow-scope="user"><b>${followersCount}</b> Followers</button>
+                  <button type="button" class="stat-btn" data-open-follow-list="following" data-follow-scope="user"><b>${followingCount}</b> Following</button>
                 </div>
               </div>
             </div>
@@ -2063,8 +2074,8 @@
               <div style="color:var(--muted);font-size:13px;word-break:break-word">${esc(u.handle)} • ${esc(u.email)}</div>
               <div class="profile-stats">
                 <span><b>${myPosts.length}</b> Posts</span>
-                <span><b>${(u.followers || []).length}</b> Followers</span>
-                <span><b>${(u.following || []).length}</b> Following</span>
+                <button type="button" class="stat-btn" data-open-follow-list="followers" data-follow-scope="self"><b>${(u.followers || []).length}</b> Followers</button>
+                <button type="button" class="stat-btn" data-open-follow-list="following" data-follow-scope="self"><b>${(u.following || []).length}</b> Following</button>
               </div>
             </div>
           </div>
@@ -2086,6 +2097,13 @@
 
         <div class="rail-card">
           <h2 style="margin-bottom:6px">Preferences</h2>
+          <div class="settings-row">
+            <div>
+              <strong style="display:block;font-size:14px">Email Address</strong>
+              <span style="font-size:11.5px;color:var(--muted);display:block;margin-top:2px;word-break:break-word">${esc(u.email || '')}</span>
+            </div>
+            <button type="button" class="btn btn-sm btn-outline" id="openChangeEmailBtn">Change Email</button>
+          </div>
           <div class="settings-row">
             <div>
               <strong style="display:block;font-size:14px">Account Privacy</strong>
@@ -2335,8 +2353,8 @@
 
             <div class="field">
               <label>🎵 Search Music Catalog</label>
-              <div style="display:flex;gap:8px">
-                <input type="text" id="spotifyQueryInput" value="${esc(state.spotifyQuery)}" placeholder="Search song or artist (e.g., Taimour Baig, Kaifi Khalil)…">
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <input type="text" id="spotifyQueryInput" style="flex:1 1 180px;min-width:0" value="${esc(state.spotifyQuery)}" placeholder="Search song or artist (e.g., Taimour Baig, Kaifi Khalil)…">
                 <button class="btn btn-sm btn-spotify" type="button" id="runSpotifySearchBtn">Search</button>
               </div>
             </div>
@@ -2423,6 +2441,86 @@
               <button type="button" class="btn btn-sm btn-outline" id="prevStoryBtn" ${idx <= 0 ? 'disabled style="opacity:.45"' : ''}>← Previous</button>
               <button type="button" class="btn btn-sm btn-teal" id="nextStoryBtn" ${idx >= state.stories.length - 1 ? 'disabled style="opacity:.45"' : ''}>Next →</button>
             </div>
+          </div>
+        </div>
+      `;
+    } else if (state.modal === 'confirm_logout') {
+      wrap.innerHTML = `
+        <div class="modal-backdrop" id="closeModalBackdrop">
+          <div class="modal" style="width:min(400px,100%)">
+            <div class="modal-head">
+              <h2>Log out of Baithak?</h2>
+              <button type="button" class="icon-btn" id="closeModalBtn" title="Close">✕</button>
+            </div>
+            <p style="margin:0 0 18px;font-size:13.5px;color:var(--muted);line-height:1.55">
+              You'll need to sign in again to access your feed, live rooms, and direct messages.
+            </p>
+            <div style="display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap">
+              <button type="button" class="btn btn-sm btn-outline" id="cancelLogoutModalBtn">Cancel</button>
+              <button type="button" class="btn btn-sm btn-danger-outline" id="confirmLogoutBtn">Yes, Log out</button>
+            </div>
+          </div>
+        </div>
+      `;
+    } else if (state.modal === 'follow_list' && state.followModal) {
+      const fm = state.followModal;
+      const listUsers = fm.users || [];
+      wrap.innerHTML = `
+        <div class="modal-backdrop" id="closeModalBackdrop">
+          <div class="modal" style="width:min(440px,100%)">
+            <div class="modal-head">
+              <h2>${esc(fm.title)} (${listUsers.length})</h2>
+              <button type="button" class="icon-btn" id="closeModalBtn" title="Close">✕</button>
+            </div>
+            ${listUsers.length === 0 ? `
+              <p style="margin:6px 0 4px;color:var(--muted);font-size:13px">No ${esc(fm.title.toLowerCase())} yet.</p>
+            ` : `
+              <div style="display:flex;flex-direction:column;gap:8px;max-height:60vh;overflow-y:auto">
+                ${listUsers.map(person => `
+                  <button type="button" class="user-result-card" data-view-user="${esc(person.id)}" style="width:100%;text-align:left">
+                    ${avatarHtml(person.name, person.color, 38)}
+                    <div style="flex:1;min-width:0">
+                      <strong style="display:flex;align-items:center;gap:6px;font-size:13.5px">${esc(person.name)} ${person.verified ? '<span style="color:var(--teal);font-size:12px">✔</span>' : ''} ${person.isPrivate ? '<span class="privacy-pill">🔒</span>' : ''}</strong>
+                      <span style="display:block;font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(person.handle)}</span>
+                    </div>
+                    <span class="small-link">View</span>
+                  </button>
+                `).join('')}
+              </div>
+            `}
+          </div>
+        </div>
+      `;
+    } else if (state.modal === 'change_email') {
+      const u = state.user || {};
+      const isVerifying = !!state.emailChangePending;
+      wrap.innerHTML = `
+        <div class="modal-backdrop" id="closeModalBackdrop">
+          <div class="modal" style="width:min(430px,100%)">
+            <div class="modal-head">
+              <h2>Change Email Address</h2>
+              <button type="button" class="icon-btn" id="closeModalBtn" title="Close">✕</button>
+            </div>
+            <div style="font-size:12px;color:var(--muted);margin-bottom:12px">
+              Current email: <strong>${esc(u.email || '')}</strong>
+            </div>
+            ${state.emailChangeError ? `<div class="auth-error">${esc(state.emailChangeError)}</div>` : ''}
+            ${!isVerifying ? `
+              <form id="requestEmailChangeForm">
+                <div class="field"><label>New Email Address</label><input type="email" name="newEmail" placeholder="newemail@gmail.com" required></div>
+                <div class="field"><label>Current Password</label><input type="password" name="password" placeholder="Enter your password" required></div>
+                <button class="btn btn-teal" style="width:100%" type="submit">Send Verification Code</button>
+              </form>
+            ` : `
+              <div class="auth-info">
+                We sent a 6-digit verification code to <strong>${esc(state.emailChangePending)}</strong>.${state.emailChangeDelivery === 'outbox' ? ' (Local server outbox: <code>storage/mail_outbox.log</code>)' : ''}
+              </div>
+              <form id="verifyEmailChangeForm">
+                <div class="field"><label>Verification Code</label><input type="text" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="123456" required></div>
+                <button class="btn btn-teal" style="width:100%;margin-bottom:8px" type="submit">Verify & Update Email</button>
+              </form>
+              <button type="button" class="btn btn-sm btn-outline" style="width:100%" id="cancelEmailChangeBtn">Use a different email</button>
+            `}
           </div>
         </div>
       `;
@@ -2584,7 +2682,9 @@
 
   function renderAuthScreen() {
     const isRegister = state.authTab === 'register';
+    const isForgot = state.authTab === 'forgot';
     const isVerifying = isRegister && !!state.pendingEmail;
+    const isResetting = isForgot && !!state.forgotEmail;
     return `
       <div class="auth-shell">
         <div class="auth-card">
@@ -2601,17 +2701,49 @@
             </button>
           </div>
 
-          <div class="auth-tabs">
-            <button type="button" class="${!isRegister ? 'active' : ''}" data-auth-tab="login">Sign In</button>
-            <button type="button" class="${isRegister ? 'active' : ''}" data-auth-tab="register">Create Account</button>
-          </div>
+          ${!isForgot ? `
+            <div class="auth-tabs">
+              <button type="button" class="${!isRegister ? 'active' : ''}" data-auth-tab="login">Sign In</button>
+              <button type="button" class="${isRegister ? 'active' : ''}" data-auth-tab="register">Create Account</button>
+            </div>
+          ` : `
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;gap:8px">
+              <strong style="font-size:15px">Reset Password</strong>
+              <button type="button" class="small-link" data-auth-tab="login">← Back to Sign In</button>
+            </div>
+          `}
 
           ${state.authError ? `<div class="auth-error">${esc(state.authError)}</div>` : ''}
+          ${state.authSuccess ? `<div class="auth-info">${esc(state.authSuccess)}</div>` : ''}
 
-          ${!isRegister ? `
+          ${isForgot ? (
+            !isResetting ? `
+              <form id="forgotPasswordForm">
+                <div class="field"><label>Account Email</label><input type="email" name="email" placeholder="you@example.com" required></div>
+                <button class="btn btn-teal" style="width:100%" type="submit">Send Reset Code</button>
+              </form>
+            ` : `
+              <div class="auth-info">
+                We sent a 6-digit password reset code to <strong>${esc(state.forgotEmail)}</strong>.${state.forgotDelivery === 'outbox' ? ' (Local server outbox: <code>storage/mail_outbox.log</code>)' : ''}
+              </div>
+              <form id="resetPasswordForm">
+                <div class="field"><label>6-Digit Code</label><input type="text" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="123456" required></div>
+                <div class="field"><label>New Password</label><input type="password" name="newPassword" placeholder="At least 6 characters" minlength="6" required></div>
+                <div class="field"><label>Confirm Password</label><input type="password" name="confirmPassword" placeholder="Re-enter new password" minlength="6" required></div>
+                <button class="btn btn-teal" style="width:100%;margin-bottom:8px" type="submit">Reset Password</button>
+              </form>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button type="button" class="btn btn-sm btn-outline" style="flex:1" id="resendResetBtn">Resend Code</button>
+                <button type="button" class="btn btn-sm btn-outline" style="flex:1" id="cancelForgotBtn">Change Email</button>
+              </div>
+            `
+          ) : !isRegister ? `
             <form id="loginForm">
               <div class="field"><label>Email</label><input type="email" name="email" placeholder="you@example.com" required></div>
               <div class="field"><label>Password</label><input type="password" name="password" placeholder="••••••••" required></div>
+              <div style="display:flex;justify-content:flex-end;margin:-6px 0 12px">
+                <button type="button" class="small-link" id="openForgotBtn">Forgot password?</button>
+              </div>
               <button class="btn btn-teal" style="width:100%" type="submit">Sign In</button>
             </form>
           ` : isVerifying ? `
@@ -2796,7 +2928,63 @@
   document.addEventListener('click', async (e) => {
     const viewUserBtn = e.target.closest('[data-view-user]');
     if (viewUserBtn) {
+      state.modal = null;
+      state.followModal = null;
       await openUserProfile(viewUserBtn.getAttribute('data-view-user'));
+      return;
+    }
+
+    const followListBtn = e.target.closest('[data-open-follow-list]');
+    if (followListBtn) {
+      const kind = followListBtn.getAttribute('data-open-follow-list');
+      const scope = followListBtn.getAttribute('data-follow-scope');
+      const isFollowers = kind === 'followers';
+      if (scope === 'self') {
+        const u = state.user || {};
+        const ids = isFollowers ? (u.followers || []) : (u.following || []);
+        const resolved = ids.map(id => state.users.find(x => x.id === id) || { id, name: 'Baithak Member', handle: id, color: '#0E8A8C' });
+        state.followModal = {
+          title: isFollowers ? 'Your Followers' : 'Following',
+          users: resolved,
+          isSelf: true
+        };
+        state.modal = 'follow_list';
+        renderModal();
+      } else if (state.viewingProfile) {
+        const pUser = state.viewingProfile;
+        if (pUser.isPrivate && !state.viewingProfileCanView) {
+          toast('This account is private — follow to see their followers and following.');
+          return;
+        }
+        const preResolved = isFollowers ? state.viewingProfileFollowerUsers : state.viewingProfileFollowingUsers;
+        const ids = isFollowers ? (pUser.followers || []) : (pUser.following || []);
+        const resolved = (preResolved && preResolved.length)
+          ? preResolved
+          : ids.map(id => state.users.find(x => x.id === id) || { id, name: 'Baithak Member', handle: id, color: '#0E8A8C' });
+        state.followModal = {
+          title: isFollowers ? `${pUser.name.split(' ')[0]}'s Followers` : `${pUser.name.split(' ')[0]}'s Following`,
+          users: resolved,
+          isSelf: false
+        };
+        state.modal = 'follow_list';
+        renderModal();
+      }
+      return;
+    }
+
+    if (e.target.closest('#openChangeEmailBtn')) {
+      state.emailChangePending = '';
+      state.emailChangeDelivery = '';
+      state.emailChangeError = '';
+      state.modal = 'change_email';
+      renderModal();
+      return;
+    }
+
+    if (e.target.closest('#cancelEmailChangeBtn')) {
+      state.emailChangePending = '';
+      state.emailChangeError = '';
+      renderModal();
       return;
     }
 
@@ -2919,6 +3107,12 @@
     }
 
     if (e.target.closest('#logoutBtn, #settingsLogoutBtn')) {
+      state.modal = 'confirm_logout';
+      renderModal();
+      return;
+    }
+
+    if (e.target.closest('#confirmLogoutBtn')) {
       await api('/api/auth.php?action=logout', { method: 'POST' });
       const audio = document.getElementById('spotifyAudioPlayer');
       if (audio) audio.pause();
@@ -2937,6 +3131,7 @@
       state.autoplayBlocked = false;
       state.spotifyAuth = { connected: false, isPremium: false, product: '', displayName: '', redirectUri: state.spotifyAuth.redirectUri || '' };
       state.modal = null;
+      state.followModal = null;
       state.posts = [];
       state.dmMessages = [];
       state.notifications = [];
@@ -2947,7 +3142,9 @@
       state.loggedOut = true;
       state.authTab = 'login';
       state.authError = '';
+      state.authSuccess = '';
       state.pendingEmail = '';
+      state.forgotEmail = '';
       state.route = 'home';
       toast('Logged out');
       render();
@@ -2958,7 +3155,36 @@
     if (authTabBtn) {
       state.authTab = authTabBtn.getAttribute('data-auth-tab');
       state.authError = '';
+      state.authSuccess = '';
       render();
+      return;
+    }
+
+    if (e.target.closest('#openForgotBtn')) {
+      state.authTab = 'forgot';
+      state.authError = '';
+      state.authSuccess = '';
+      state.forgotEmail = '';
+      render();
+      return;
+    }
+
+    if (e.target.closest('#cancelForgotBtn')) {
+      state.forgotEmail = '';
+      state.authError = '';
+      state.authSuccess = '';
+      render();
+      return;
+    }
+
+    if (e.target.closest('#resendResetBtn')) {
+      if (!state.forgotEmail) return;
+      const res = await api('/api/auth.php?action=forgot_password', {
+        method: 'POST',
+        body: { email: state.forgotEmail }
+      });
+      if (res.ok) toast('New reset code sent!');
+      else toast(res.error || 'Could not resend reset code');
       return;
     }
 
@@ -3130,7 +3356,7 @@
       return;
     }
 
-    if (e.target.id === 'closeModalBackdrop' || e.target.closest('#closeModalBtn')) {
+    if (e.target.id === 'closeModalBackdrop' || e.target.closest('#closeModalBtn, #cancelLogoutModalBtn')) {
       state.modal = null;
       renderModal();
       return;
@@ -3687,6 +3913,7 @@
     if (e.target.id === 'loginForm') {
       const fd = new FormData(e.target);
       state.authError = '';
+      state.authSuccess = '';
       const res = await api('/api/auth.php?action=login', {
         method: 'POST',
         body: { email: fd.get('email'), password: fd.get('password') }
@@ -3694,11 +3921,104 @@
       if (res.ok) {
         state.loggedOut = false;
         state.pendingEmail = '';
+        state.forgotEmail = '';
         toast('Welcome back!');
         await loadBootstrap();
       } else {
         state.authError = res.error || 'Invalid credentials';
         render();
+      }
+      return;
+    }
+
+    if (e.target.id === 'forgotPasswordForm') {
+      const fd = new FormData(e.target);
+      state.authError = '';
+      state.authSuccess = '';
+      const res = await api('/api/auth.php?action=forgot_password', {
+        method: 'POST',
+        body: { email: fd.get('email') }
+      });
+      if (res.ok) {
+        state.forgotEmail = res.email;
+        state.forgotDelivery = res.delivery || 'outbox';
+        toast('Password reset code sent!');
+        render();
+      } else {
+        state.authError = res.error || 'Could not send reset code';
+        render();
+      }
+      return;
+    }
+
+    if (e.target.id === 'resetPasswordForm') {
+      const fd = new FormData(e.target);
+      state.authError = '';
+      state.authSuccess = '';
+      const newPassword = String(fd.get('newPassword') || '');
+      const confirmPassword = String(fd.get('confirmPassword') || '');
+      if (newPassword !== confirmPassword) {
+        state.authError = 'Passwords do not match.';
+        render();
+        return;
+      }
+      const res = await api('/api/auth.php?action=reset_password', {
+        method: 'POST',
+        body: {
+          email: state.forgotEmail,
+          code: fd.get('code'),
+          newPassword
+        }
+      });
+      if (res.ok) {
+        state.forgotEmail = '';
+        state.authTab = 'login';
+        state.authSuccess = res.message || 'Password updated! You can now sign in.';
+        toast('Password reset successfully!');
+        render();
+      } else {
+        state.authError = res.error || 'Could not reset password';
+        render();
+      }
+      return;
+    }
+
+    if (e.target.id === 'requestEmailChangeForm') {
+      const fd = new FormData(e.target);
+      state.emailChangeError = '';
+      const res = await api('/api/auth.php?action=request_email_change', {
+        method: 'POST',
+        body: { newEmail: fd.get('newEmail'), password: fd.get('password') }
+      });
+      if (res.ok) {
+        state.emailChangePending = res.newEmail;
+        state.emailChangeDelivery = res.delivery || 'outbox';
+        toast('Verification code sent to your new email!');
+        renderModal();
+      } else {
+        state.emailChangeError = res.error || 'Could not send verification code';
+        renderModal();
+      }
+      return;
+    }
+
+    if (e.target.id === 'verifyEmailChangeForm') {
+      const fd = new FormData(e.target);
+      state.emailChangeError = '';
+      const res = await api('/api/auth.php?action=verify_email_change', {
+        method: 'POST',
+        body: { code: fd.get('code') }
+      });
+      if (res.ok) {
+        state.user = res.user;
+        state.emailChangePending = '';
+        state.emailChangeError = '';
+        state.modal = null;
+        toast('Email address updated!');
+        render();
+      } else {
+        state.emailChangeError = res.error || 'Invalid verification code';
+        renderModal();
       }
       return;
     }

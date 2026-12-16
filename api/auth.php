@@ -268,6 +268,208 @@ if ($action === 'update_profile') {
     jsonOut(['ok' => true, 'user' => sanitizeUser($user)]);
 }
 
+function verifyOtpRecord(object $collection, array $filter, string $code, string $notFoundMsg, string $expiredMsg): array {
+    $pending = $collection->findOne($filter);
+    if (!$pending) {
+        jsonOut(['ok' => false, 'error' => $notFoundMsg], 404);
+    }
+    $p = normalizeDoc($pending);
+    if (time() > (int)($p['expiresAt'] ?? 0)) {
+        $collection->deleteOne($filter);
+        jsonOut(['ok' => false, 'error' => $expiredMsg], 410);
+    }
+    $attempts = (int)($p['attempts'] ?? 0);
+    if ($attempts >= 5) {
+        $collection->deleteOne($filter);
+        jsonOut(['ok' => false, 'error' => 'Too many invalid codes. Please request a new one.'], 429);
+    }
+    if (!password_verify($code, (string)($p['otpHash'] ?? ''))) {
+        $collection->updateOne($filter, ['$set' => ['attempts' => $attempts + 1]]);
+        $left = 4 - $attempts;
+        jsonOut(['ok' => false, 'error' => 'Invalid verification code.' . ($left > 0 ? " ($left attempts left)" : '')], 422);
+    }
+    return $p;
+}
+
+if ($action === 'forgot_password') {
+    requirePost();
+    checkRateLimit('forgot_password', 8, 600);
+
+    $email = strtolower(trim((string)($body['email'] ?? '')));
+    if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        jsonOut(['ok' => false, 'error' => 'Please enter a valid email address.'], 422);
+    }
+    $targetUser = $db->users->findOne(['email' => $email]);
+    if (!$targetUser) {
+        jsonOut(['ok' => false, 'error' => 'No account found for this email address.'], 404);
+    }
+    $uArr = normalizeDoc($targetUser);
+
+    $existing = $db->password_resets->findOne(['email' => $email]);
+    if ($existing) {
+        $ex = normalizeDoc($existing);
+        if (time() < (int)($ex['resendAfter'] ?? 0)) {
+            $wait = (int)$ex['resendAfter'] - time();
+            jsonOut(['ok' => false, 'error' => "Please wait {$wait}s before requesting another code."], 429);
+        }
+    }
+
+    $otp = (string)random_int(100000, 999999);
+    $now = time();
+    $db->password_resets->deleteOne(['email' => $email]);
+    $db->password_resets->insertOne([
+        '_id' => uid('pr'),
+        'email' => $email,
+        'userId' => (string)($uArr['id'] ?? $uArr['_id'] ?? ''),
+        'otpHash' => password_hash($otp, PASSWORD_BCRYPT),
+        'attempts' => 0,
+        'expiresAt' => $now + 600,
+        'resendAfter' => $now + 30,
+        'createdAt' => new MongoDB\BSON\UTCDateTime()
+    ]);
+
+    $mailRes = sendPasswordResetEmail($email, (string)($uArr['name'] ?? 'Member'), $otp);
+    if (!$mailRes['ok']) {
+        jsonOut(['ok' => false, 'error' => $mailRes['error'] ?? 'Could not send reset email.'], 502);
+    }
+
+    jsonOut([
+        'ok' => true,
+        'email' => $email,
+        'delivery' => $mailRes['delivery'] ?? 'outbox'
+    ]);
+}
+
+if ($action === 'reset_password') {
+    requirePost();
+    checkRateLimit('reset_password', 12, 600);
+
+    $email = strtolower(trim((string)($body['email'] ?? '')));
+    $code = trim((string)($body['code'] ?? ''));
+    $newPass = (string)($body['newPassword'] ?? '');
+
+    if ($email === '' || !preg_match('/^\d{6}$/', $code)) {
+        jsonOut(['ok' => false, 'error' => 'Enter your email and the 6-digit reset code.'], 422);
+    }
+    if (strlen($newPass) < 6) {
+        jsonOut(['ok' => false, 'error' => 'New password must be at least 6 characters.'], 422);
+    }
+
+    verifyOtpRecord(
+        $db->password_resets,
+        ['email' => $email],
+        $code,
+        'No pending password reset found for this email.',
+        'Reset code expired. Please request a new code.'
+    );
+
+    $targetUser = $db->users->findOne(['email' => $email]);
+    if (!$targetUser) {
+        $db->password_resets->deleteOne(['email' => $email]);
+        jsonOut(['ok' => false, 'error' => 'Account not found.'], 404);
+    }
+
+    $db->users->updateOne(
+        ['email' => $email],
+        ['$set' => ['password' => password_hash($newPass, PASSWORD_BCRYPT)]]
+    );
+    $db->password_resets->deleteOne(['email' => $email]);
+
+    jsonOut(['ok' => true, 'message' => 'Password updated! You can now sign in.']);
+}
+
+if ($action === 'request_email_change') {
+    requirePost();
+    requireCsrf();
+    checkRateLimit('email_change', 8, 600);
+
+    $currentUser = resolveCurrentUser($db);
+    $uid = $currentUser['id'];
+    $newEmail = strtolower(trim((string)($body['newEmail'] ?? '')));
+    $password = (string)($body['password'] ?? '');
+
+    if ($password === '' || !password_verify($password, (string)($currentUser['password'] ?? ''))) {
+        jsonOut(['ok' => false, 'error' => 'Current password is incorrect.'], 401);
+    }
+
+    [$validEmail, $emailErr] = validateRealEmail($newEmail);
+    if (!$validEmail) {
+        jsonOut(['ok' => false, 'error' => $emailErr], 422);
+    }
+    if ($newEmail === strtolower((string)($currentUser['email'] ?? ''))) {
+        jsonOut(['ok' => false, 'error' => 'New email must be different from your current email.'], 422);
+    }
+    if ($db->users->findOne(['email' => $newEmail])) {
+        jsonOut(['ok' => false, 'error' => 'That email is already linked to another account.'], 409);
+    }
+
+    $otp = (string)random_int(100000, 999999);
+    $now = time();
+    $db->pending_email_changes->deleteOne(['userId' => $uid]);
+    $db->pending_email_changes->insertOne([
+        '_id' => uid('ec'),
+        'userId' => $uid,
+        'newEmail' => $newEmail,
+        'otpHash' => password_hash($otp, PASSWORD_BCRYPT),
+        'attempts' => 0,
+        'expiresAt' => $now + 600,
+        'resendAfter' => $now + 30,
+        'createdAt' => new MongoDB\BSON\UTCDateTime()
+    ]);
+
+    $mailRes = sendEmailChangeCode($newEmail, (string)($currentUser['name'] ?? 'Member'), $otp);
+    if (!$mailRes['ok']) {
+        jsonOut(['ok' => false, 'error' => $mailRes['error'] ?? 'Could not send verification email.'], 502);
+    }
+
+    jsonOut([
+        'ok' => true,
+        'newEmail' => $newEmail,
+        'delivery' => $mailRes['delivery'] ?? 'outbox'
+    ]);
+}
+
+if ($action === 'verify_email_change') {
+    requirePost();
+    requireCsrf();
+    checkRateLimit('verify_email_change', 12, 600);
+
+    $currentUser = resolveCurrentUser($db);
+    $uid = $currentUser['id'];
+    $code = trim((string)($body['code'] ?? ''));
+
+    if (!preg_match('/^\d{6}$/', $code)) {
+        jsonOut(['ok' => false, 'error' => 'Enter the 6-digit verification code.'], 422);
+    }
+
+    $p = verifyOtpRecord(
+        $db->pending_email_changes,
+        ['userId' => $uid],
+        $code,
+        'No pending email change found. Please start again.',
+        'Verification code expired. Please request a new code.'
+    );
+
+    $newEmail = (string)($p['newEmail'] ?? '');
+    $existing = $db->users->findOne(['email' => $newEmail]);
+    if ($existing) {
+        $existingArr = normalizeDoc($existing);
+        if (($existingArr['id'] ?? '') !== $uid) {
+            $db->pending_email_changes->deleteOne(['userId' => $uid]);
+            jsonOut(['ok' => false, 'error' => 'That email was just claimed by another account.'], 409);
+        }
+    }
+
+    $db->users->updateOne(
+        ['_id' => $uid],
+        ['$set' => ['email' => $newEmail, 'emailVerified' => true]]
+    );
+    $db->pending_email_changes->deleteOne(['userId' => $uid]);
+
+    $fresh = $db->users->findOne(['_id' => $uid]);
+    jsonOut(['ok' => true, 'user' => sanitizeUser($fresh)]);
+}
+
 if ($action === 'logout') {
     requirePost();
     if (isAuthenticated()) {

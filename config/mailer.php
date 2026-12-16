@@ -38,7 +38,7 @@ function validateRealEmail(string $email): array {
  * Sends a verification code via SMTP if configured in .env, or writes it to
  * storage/mail_outbox.log in local mode when SMTP credentials are absent.
  */
-function sendVerificationEmail(string $toEmail, string $toName, string $code): array {
+function deliverEmail(string $toEmail, string $toName, string $subject, string $body, string $code = ''): array {
     $smtpHost = (string)env('SMTP_HOST', '');
     $smtpPort = (int)env('SMTP_PORT', 587);
     $smtpUser = (string)env('SMTP_USER', '');
@@ -46,18 +46,12 @@ function sendVerificationEmail(string $toEmail, string $toName, string $code): a
     $fromEmail = (string)env('SMTP_FROM', $smtpUser !== '' ? $smtpUser : 'no-reply@baithak.app');
     $fromName = (string)env('APP_NAME', 'Baithak');
 
-    $subject = 'Your Baithak verification code: ' . $code;
-    $body = "Assalam-o-Alaikum {$toName},\r\n\r\n"
-        . "Your Baithak account verification code is: {$code}\r\n"
-        . "This code expires in 10 minutes.\r\n\r\n"
-        . "If you did not request this, you can safely ignore this email.\r\n";
-
     if ($smtpHost !== '' && $smtpUser !== '' && $smtpPass !== '') {
         $sent = smtpSendMail($smtpHost, $smtpPort, $smtpUser, $smtpPass, $fromEmail, $fromName, $toEmail, $subject, $body);
         if ($sent[0]) {
             return ['ok' => true, 'delivery' => 'smtp'];
         }
-        return ['ok' => false, 'error' => 'Failed to send verification email: ' . $sent[1]];
+        return ['ok' => false, 'error' => 'Failed to send email: ' . $sent[1]];
     }
 
     // Local development fallback outbox (server-side only, never exposed over HTTP)
@@ -73,6 +67,33 @@ function sendVerificationEmail(string $toEmail, string $toName, string $code): a
     @file_put_contents($storageDir . '/mail_outbox.log', $entry, FILE_APPEND | LOCK_EX);
 
     return ['ok' => true, 'delivery' => 'outbox'];
+}
+
+function sendVerificationEmail(string $toEmail, string $toName, string $code): array {
+    $subject = 'Your Baithak verification code: ' . $code;
+    $body = "Assalam-o-Alaikum {$toName},\r\n\r\n"
+        . "Your Baithak account verification code is: {$code}\r\n"
+        . "This code expires in 10 minutes.\r\n\r\n"
+        . "If you did not request this, you can safely ignore this email.\r\n";
+    return deliverEmail($toEmail, $toName, $subject, $body, $code);
+}
+
+function sendPasswordResetEmail(string $toEmail, string $toName, string $code): array {
+    $subject = 'Reset your Baithak password: ' . $code;
+    $body = "Assalam-o-Alaikum {$toName},\r\n\r\n"
+        . "Your Baithak password reset code is: {$code}\r\n"
+        . "This code expires in 10 minutes.\r\n\r\n"
+        . "If you did not request a password reset, you can safely ignore this email.\r\n";
+    return deliverEmail($toEmail, $toName, $subject, $body, $code);
+}
+
+function sendEmailChangeCode(string $toEmail, string $toName, string $code): array {
+    $subject = 'Confirm your new Baithak email: ' . $code;
+    $body = "Assalam-o-Alaikum {$toName},\r\n\r\n"
+        . "Your Baithak email change verification code is: {$code}\r\n"
+        . "This code expires in 10 minutes.\r\n\r\n"
+        . "If you did not request this change, please ignore this email.\r\n";
+    return deliverEmail($toEmail, $toName, $subject, $body, $code);
 }
 
 function smtpSendMail(
