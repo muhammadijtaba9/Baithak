@@ -95,6 +95,7 @@
   let spotifyDeviceId = '';
   let spotifySdkReady = false;
   let spotifySdkInitPromise = null;
+  let sdkLastError = '';
   let sdkLastPosMs = 0;
   let sdkLastUpdateTs = 0;
   let sdkDurationMs = 0;
@@ -727,44 +728,79 @@
     }
     if (spotifySdkInitPromise) return spotifySdkInitPromise;
 
+    sdkLastError = '';
+    if (spotifyPlayer && (!spotifySdkReady || !spotifyDeviceId)) {
+      try { spotifyPlayer.disconnect(); } catch (_) {}
+      spotifyPlayer = null;
+      spotifyDeviceId = '';
+      spotifySdkReady = false;
+    }
+
     spotifySdkInitPromise = new Promise((resolve) => {
+      let settled = false;
+      let created = false;
+      let pollTimer = null;
+      let timeoutTimer = null;
+
+      const finish = (ok, errMsg = '') => {
+        if (settled) return;
+        settled = true;
+        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+        if (timeoutTimer) { clearTimeout(timeoutTimer); timeoutTimer = null; }
+        if (!ok && errMsg && !sdkLastError) sdkLastError = errMsg;
+        resolve(ok);
+      };
+
       const startSdk = () => {
-        if (!window.Spotify || !window.Spotify.Player) {
-          setTimeout(startSdk, 200);
+        if (settled || created) return;
+        if (!window.Spotify || !window.Spotify.Player) return;
+        created = true;
+        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+
+        try {
+          spotifyPlayer = new window.Spotify.Player({
+            name: 'Baithak Web Player',
+            getOAuthToken: async (cb) => {
+              const tok = await fetchSpotifyOAuthToken();
+              cb(tok || '');
+            },
+            volume: 0.85,
+            enableMediaSession: true
+          });
+        } catch (err) {
+          finish(false, (err && err.message) ? err.message : 'Spotify SDK constructor failed');
           return;
         }
-        if (spotifyPlayer) {
-          resolve(!!spotifyDeviceId);
-          return;
-        }
-        spotifyPlayer = new window.Spotify.Player({
-          name: 'Baithak Web Player',
-          getOAuthToken: async (cb) => {
-            const tok = await fetchSpotifyOAuthToken();
-            cb(tok || '');
-          },
-          volume: 0.85
-        });
 
         spotifyPlayer.addListener('ready', ({ device_id }) => {
           spotifyDeviceId = device_id;
           spotifySdkReady = true;
-          resolve(true);
+          sdkLastError = '';
+          finish(true);
         });
         spotifyPlayer.addListener('not_ready', () => {
           spotifySdkReady = false;
         });
-        spotifyPlayer.addListener('account_error', () => {
+        spotifyPlayer.addListener('initialization_error', ({ message }) => {
+          spotifySdkReady = false;
+          spotifyDeviceId = '';
+          finish(false, message ? ('DRM/Browser init error: ' + message) : 'Browser DRM/EME unavailable');
+        });
+        spotifyPlayer.addListener('authentication_error', ({ message }) => {
+          spotifySdkReady = false;
+          spotifyDeviceId = '';
+          finish(false, message ? ('Auth error: ' + message) : 'Spotify OAuth error');
+        });
+        spotifyPlayer.addListener('account_error', ({ message }) => {
           state.spotifyAuth.isPremium = false;
           state.spotifyAuth.product = 'free';
           spotifySdkReady = false;
+          spotifyDeviceId = '';
           api('/api/spotify/token.php?action=mark_free', { method: 'POST' }).catch(() => {});
-          toast('Spotify Premium required for Web Playback SDK. Using YouTube fallback.');
-          resolve(false);
+          finish(false, message || 'Spotify Premium required for Web Playback SDK');
         });
-        spotifyPlayer.addListener('authentication_error', () => {
-          spotifySdkReady = false;
-          resolve(false);
+        spotifyPlayer.addListener('playback_error', ({ message }) => {
+          if (message) sdkLastError = message;
         });
         spotifyPlayer.addListener('player_state_changed', (st) => {
           if (!st || activeEngine !== 'spotify_sdk') return;
@@ -775,20 +811,45 @@
           updateGlobalPlayerButtons();
         });
         spotifyPlayer.connect().then((ok) => {
-          if (!ok) resolve(false);
-        }).catch(() => resolve(false));
+          if (!ok && !spotifySdkReady) {
+            finish(false, 'Could not connect Baithak Web Player');
+          }
+        }).catch((err) => {
+          finish(false, (err && err.message) ? err.message : 'SDK connect failed');
+        });
       };
 
       const prevSdkCb = window.onSpotifyWebPlaybackSDKReady;
       window.onSpotifyWebPlaybackSDKReady = () => {
-        if (typeof prevSdkCb === 'function') prevSdkCb();
+        window.__spotifySdkReady = true;
+        if (typeof prevSdkCb === 'function' && prevSdkCb !== window.onSpotifyWebPlaybackSDKReady) {
+          try { prevSdkCb(); } catch (_) {}
+        }
         startSdk();
       };
-      startSdk();
 
-      setTimeout(() => {
-        if (!spotifySdkReady) resolve(false);
-      }, 9000);
+      if (!window.Spotify || !window.Spotify.Player) {
+        const hasTag = !!document.querySelector('script[src*="sdk.scdn.co/player.js"]');
+        if (!hasTag) {
+          const s = document.createElement('script');
+          s.src = 'https://sdk.scdn.co/player.js';
+          s.async = true;
+          s.onerror = () => finish(false, 'Spotify SDK blocked by browser tracking prevention');
+          document.head.appendChild(s);
+        }
+        pollTimer = setInterval(startSdk, 200);
+      } else {
+        startSdk();
+      }
+
+      timeoutTimer = setTimeout(() => {
+        if (!spotifySdkReady) {
+          const reason = (!window.Spotify || !window.Spotify.Player)
+            ? 'Spotify SDK script blocked or failed to load (check Tracking Prevention)'
+            : 'Spotify player timed out registering device';
+          finish(false, reason);
+        }
+      }, 10000);
     });
 
     return spotifySdkInitPromise.finally(() => {
@@ -800,7 +861,10 @@
     const ready = await ensureSpotifySdkReady();
     if (!ready || !spotifyDeviceId) return false;
     const token = await fetchSpotifyOAuthToken();
-    if (!token) return false;
+    if (!token) {
+      sdkLastError = 'Spotify session token missing — reconnect Spotify';
+      return false;
+    }
 
     if (typeof spotifyPlayer?.activateElement === 'function') {
       try { spotifyPlayer.activateElement(); } catch (_) {}
@@ -832,26 +896,40 @@
     });
 
     let res = await attemptPlay();
-    if (res.status === 404) {
-      // Transfer playback to Baithak Web Player first, then retry play
-      await fetch('https://api.spotify.com/v1/me/player', {
-        method: 'PUT',
-        headers: {
-          Authorization: 'Bearer ' + token,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({ device_ids: [spotifyDeviceId], play: false })
-      }).catch(() => {});
-      await new Promise(r => setTimeout(r, 600));
+    const retryWaits = [750, 1100, 1400];
+    for (let i = 0; i < retryWaits.length && (res.status === 404 || res.status === 502 || res.status === 503); i++) {
+      if (res.status === 404) {
+        await fetch('https://api.spotify.com/v1/me/player', {
+          method: 'PUT',
+          headers: {
+            Authorization: 'Bearer ' + token,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ device_ids: [spotifyDeviceId], play: false })
+        }).catch(() => {});
+      }
+      await new Promise(r => setTimeout(r, retryWaits[i]));
       res = await attemptPlay();
     }
 
     if (!res.ok && res.status !== 204) {
-      if (res.status === 403 || res.status === 401) {
+      let errData = null;
+      try { errData = await res.json(); } catch (_) {}
+      const reason = (errData && errData.error && errData.error.reason) ? String(errData.error.reason) : '';
+      const msg = (errData && errData.error && errData.error.message) ? String(errData.error.message) : '';
+      if (res.status === 403 && (reason === 'PREMIUM_REQUIRED' || msg.toLowerCase().includes('premium'))) {
+        state.spotifyAuth.isPremium = false;
+        state.spotifyAuth.product = 'free';
+        api('/api/spotify/token.php?action=mark_free', { method: 'POST' }).catch(() => {});
+        sdkLastError = 'Spotify returned PREMIUM_REQUIRED for this account';
+        return false;
+      }
+      if (res.status === 403 && !msg.toLowerCase().includes('restricted')) {
         state.autoplayBlocked = true;
         updateGlobalPlayerButtons();
         return true;
       }
+      sdkLastError = msg ? `Spotify ${res.status}: ${msg}` : `Spotify HTTP ${res.status}`;
       return false;
     }
 
@@ -859,6 +937,7 @@
     sdkLastUpdateTs = Date.now();
     state.isPlaying = true;
     state.autoplayBlocked = false;
+    sdkLastError = '';
     updateGlobalPlayerButtons();
     startProgressTicker();
     return true;
@@ -866,6 +945,9 @@
 
   async function playTrack(track, opts = {}) {
     if (!track) return;
+    if (spotifyPlayer && typeof spotifyPlayer.activateElement === 'function') {
+      try { spotifyPlayer.activateElement(); } catch (_) {}
+    }
     let target = { ...track };
     const roomTitle = opts.roomTitle || '';
     const isRoom = !!roomTitle;
@@ -902,13 +984,15 @@
       const sdkOk = await playViaSpotifySdk('spotify:track:' + trackId, seekSec * 1000, shouldPlay);
       if (sdkOk) return;
 
-      // If the track explicitly selected Spotify and SDK device couldn't play (e.g. non-HTTPS phone LAN IP),
-      // stay on official Spotify Embed instead of switching a Premium user's Spotify selection to YouTube
+      // If the track explicitly selected Spotify and SDK device couldn't play,
+      // show the real diagnostic and keep Spotify Embed instead of switching to YouTube
       if (target.source === 'spotify') {
         activeEngine = '';
         state.isPlaying = shouldPlay;
         renderGlobalPlayer(true);
-        toast('Spotify SDK device unavailable on this origin; using Spotify Embed.');
+        toast(sdkLastError
+          ? `Spotify SDK fallback (${sdkLastError}) — using Spotify Embed.`
+          : 'Spotify SDK device unavailable — using Spotify Embed.');
         return;
       }
     }
@@ -1235,6 +1319,9 @@
       await loadPosts();
     } else {
       render();
+    }
+    if (state.spotifyAuth && state.spotifyAuth.isPremium) {
+      ensureSpotifySdkReady().catch(() => {});
     }
   }
 

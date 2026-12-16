@@ -490,7 +490,7 @@ html.modal-open,body.modal-open{overflow:hidden !important; overscroll-behavior:
 
 /* Floating Global Spotify In-App Player */
 .global-player{
-  position:fixed; bottom:18px; right:22px; z-index:90;
+  position:fixed; bottom:18px; right:22px; z-index:150;
   display:flex; flex-direction:column; gap:8px;
   background:rgba(17,26,27,.96); color:#FAF6EE;
   backdrop-filter:blur(16px); border:1px solid rgba(46,196,198,.30);
@@ -708,7 +708,11 @@ html.modal-open,body.modal-open{overflow:hidden !important; overscroll-behavior:
 <audio id="spotifyAudioPlayer" class="hidden"></audio>
 <script src="https://cdn.jsdelivr.net/npm/lucide@0.263.0/dist/umd/lucide.js"></script>
 <script src="https://www.youtube.com/iframe_api" async></script>
+<script>
+window.__spotifySdkReady = false;
+window.onSpotifyWebPlaybackSDKReady = function () { window.__spotifySdkReady = true; };
+</script>
 <script src="https://sdk.scdn.co/player.js" async></script>
-<script src="/assets/js/app.js?v=20"></script>
+<script src="/assets/js/app.js?v=21"></script>
 </body>
 </html>
