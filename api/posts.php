@@ -41,6 +41,20 @@ if ($method === 'GET' && $action === 'list') {
     jsonOut(['ok' => true, 'posts' => $posts]);
 }
 
+if ($method === 'GET' && $action === 'saved') {
+    $privacyIndex = buildUserPrivacyIndex($db);
+    $cursor = $db->posts->find([], ['sort' => ['createdAt' => -1], 'limit' => 200]);
+    $savedPosts = [];
+    foreach ($cursor as $doc) {
+        $arr = normalizeDoc($doc);
+        $savedBy = array_values((array)($arr['savedBy'] ?? []));
+        if (!in_array($uid, $savedBy, true)) continue;
+        if (!canViewPostDoc($doc, $uid, $privacyIndex)) continue;
+        $savedPosts[] = formatPostForViewer($doc, $uid);
+    }
+    jsonOut(['ok' => true, 'posts' => $savedPosts]);
+}
+
 $body = getJsonBody();
 
 if ($action === 'create') {

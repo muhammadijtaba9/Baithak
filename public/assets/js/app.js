@@ -23,11 +23,16 @@
     followModal: null,
     activeRoomId: null,
     activeRoomAccess: { isHost: false, canControlMusic: true, isJoined: false },
+    activeCircleId: null,
+    savedPosts: [],
+    savedLoading: false,
+    deletingRoomId: null,
+    accountActionError: '',
     activePeerId: null,
     dmThreads: [],
     dmMessages: [],
     dmSearch: '',
-    lang: 'en',
+    lang: localStorage.getItem('baithak_lang') || 'en',
     theme: localStorage.getItem('baithak_theme') || 'light',
     nowPlaying: null,
     nowPlayingRoomTitle: '',
@@ -62,6 +67,7 @@
   let spotifyDebounce = null;
   let currentPlayerTrackKey = '';
   let roomPollTimer = null;
+  let roomCountdownTimer = null;
   let dmPollTimer = null;
   let isSyncingRoomAudio = false;
   let shellBuilt = false;
@@ -158,6 +164,94 @@
     if (u.startsWith('/uploads/')) return u;
     if (/^https?:\/\//i.test(u)) return u;
     return '';
+  }
+
+  const I18N = {
+    ur: {
+      brand_sub: 'ایک بیٹھک، ایک محفل',
+      nav_home: 'ہوم فیڈ',
+      nav_rooms: 'لائیو بیٹھک رومز',
+      nav_messages: 'پیغامات',
+      nav_circles: 'سرکلز',
+      nav_bookmarks: 'محفوظ پوسٹس',
+      nav_notifications: 'اطلاعات',
+      nav_profile: 'پروفائل اور سیٹنگز',
+      mob_feed: 'فیڈ',
+      mob_rooms: 'رومز',
+      mob_dms: 'پیغامات',
+      mob_circles: 'سرکلز',
+      mob_settings: 'سیٹنگز',
+      search_placeholder: 'لوگ، پوسٹس، #ٹیگز تلاش کریں…',
+      welcome_back: 'خوش آمدید،',
+      welcome_copy: 'خیالات بانٹیں، گانے لگائیں، یا لائیو بیٹھک روم میں شامل ہوں۔',
+      new_post: 'نئی پوسٹ',
+      add_story: 'اسٹوری لگائیں',
+      qc_prompt: 'آج دل میں کیا ہے؟ کوئی شعر، موڈ یا گانا شیئر کریں…',
+      attach_music: 'گانا لگائیں',
+      upload_photo: 'تصویر لگائیں',
+      post_btn: 'پوسٹ کریں',
+      live_rooms: 'لائیو بیٹھک رومز',
+      your_circles: 'آپ کے سرکلز',
+      all: 'سب',
+      explore: 'مزید',
+      join: 'شامل ہوں',
+      open: 'کھولیں',
+      joined: 'شامل ہیں',
+      start_room: '+ نیا بیٹھک روم شروع کریں',
+      reply_placeholder: 'اپنی رائے لکھیں…',
+      send: 'بھیجیں',
+      messages: 'پیغامات',
+      your_messages: 'آپ کے پیغامات',
+      new_message: 'نیا پیغام',
+      search_dms: 'چیٹ یا لوگوں کو تلاش کریں…',
+      circles_title: 'بیٹھک سرکلز',
+      new_circle: '+ نیا سرکل',
+      bookmarks_title: 'محفوظ پوسٹس (بک مارکس)',
+      bookmarks_empty: 'ابھی کوئی پوسٹ محفوظ نہیں ہے۔ کسی بھی پوسٹ پر 🔖 دبائیں۔',
+      notifications: 'اطلاعات',
+      mark_read: 'سب پڑھا ہوا نشان لگائیں',
+      profile_settings: 'پروفائل اور سیٹنگز',
+      save_profile: 'پروفائل محفوظ کریں',
+      preferences: 'ترجیحات',
+      your_posts: 'آپ کی پوسٹس',
+      log_out: 'لاگ آؤٹ',
+      baithak_rooms: 'بیٹھک رومز',
+      new_room: '+ نیا روم',
+      leave_room: 'روم چھوڑیں',
+      join_room: 'روم جوائن کریں',
+      requested: 'درخواست بھیجی گئی ⏳',
+      delete_room: 'روم ختم کریں',
+      mood_All: 'سب',
+      mood_Chill: 'پرسکون',
+      mood_Curious: 'متجسس',
+      mood_Focus: 'توجہ',
+      mood_NeedAdvice: 'مشورہ چاہیے'
+    }
+  };
+
+  function t(key, fallback) {
+    if (state.lang === 'ur' && I18N.ur[key]) return I18N.ur[key];
+    return fallback;
+  }
+
+  function maskEmail(email) {
+    const s = String(email || '').trim();
+    const parts = s.split('@');
+    if (parts.length !== 2) return 'Hidden';
+    const local = parts[0];
+    const shown = local.length <= 2 ? local[0] || '*' : local.slice(0, 2);
+    return `${shown}***@${parts[1]}`;
+  }
+
+  function formatCountdown(expiresAtMs) {
+    if (!expiresAtMs || Number(expiresAtMs) <= 0) return '';
+    const diffSec = Math.max(0, Math.floor((Number(expiresAtMs) - Date.now()) / 1000));
+    if (diffSec <= 0) return '0:00';
+    const h = Math.floor(diffSec / 3600);
+    const m = Math.floor((diffSec % 3600) / 60);
+    const s = diffSec % 60;
+    if (h > 0) return `${h}h ${m}m left`;
+    return `${m}:${s < 10 ? '0' : ''}${s} left`;
   }
 
   function formatSec(sec) {
@@ -909,6 +1003,10 @@
       clearInterval(roomPollTimer);
       roomPollTimer = null;
     }
+    if (roomCountdownTimer) {
+      clearInterval(roomCountdownTimer);
+      roomCountdownTimer = null;
+    }
   }
 
   function stopDmPolling() {
@@ -933,6 +1031,16 @@
         stopRoomPolling();
       }
     }, 2800);
+    roomCountdownTimer = setInterval(() => {
+      const badge = document.getElementById('roomCountdownBadge');
+      const room = state.rooms.find(r => r.id === state.activeRoomId);
+      if (!badge || !room || !room.expiresAtMs) return;
+      const rem = formatCountdown(room.expiresAtMs);
+      badge.textContent = '⏱ ' + rem;
+      if (Number(room.expiresAtMs) <= Date.now()) {
+        syncRoomState(room.id, false);
+      }
+    }, 1000);
   }
 
   function startDmPolling() {
@@ -958,8 +1066,11 @@
       id: room.id,
       title: room.title,
       perm: room.musicPermission,
+      reqApp: !!room.requireApproval,
+      exp: room.expiresAtMs || null,
       mods: room.moderators || [],
-      parts: (room.participants || []).length,
+      parts: room.participants || [],
+      reqs: room.joinRequests || [],
       joined: (room.participants || []).includes(uid),
       trackId: room.nowPlaying ? (room.nowPlaying.id || room.nowPlaying.title) : '',
       playing: room.playback ? !!room.playback.isPlaying : false,
@@ -988,8 +1099,22 @@
 
   async function syncRoomState(roomId, autoPlayOnJoin = true) {
     if (!roomId) return;
+    const prevJoined = !!state.activeRoomAccess.isJoined;
     const data = await api('/api/social.php?action=room_state&roomId=' + encodeURIComponent(roomId));
-    if (!data.ok || !data.room) return;
+    if (!data.ok || !data.room) {
+      if (data.expired || data.error) {
+        state.rooms = state.rooms.filter(r => r.id !== roomId);
+        if (state.activeRoomId === roomId) {
+          state.activeRoomId = null;
+          state.activeRoomAccess = { isHost: false, canControlMusic: false, isJoined: false };
+          stopRoomPolling();
+          stopGlobalPlayer();
+          toast(data.error || 'Room session ended');
+          if (state.route === 'rooms') render();
+        }
+      }
+      return;
+    }
     // Abort UI/audio updates if user already navigated away from this room
     if (state.route !== 'rooms' || state.activeRoomId !== roomId) return;
 
@@ -1003,6 +1128,14 @@
       canControlMusic: !!data.canControlMusic,
       isJoined
     };
+    if (prevJoined && !isJoined) {
+      state.activeRoomId = null;
+      stopRoomPolling();
+      stopGlobalPlayer();
+      toast('You are no longer in this room');
+      render();
+      return;
+    }
 
     const pb = data.room.playback;
     if (isJoined && pb && pb.track && (pb.isPlaying || autoPlayOnJoin)) {
@@ -1077,8 +1210,9 @@
       if (Array.isArray(data.posts)) {
         state.posts = data.posts;
       }
-      if (!state.activeRoomId && state.rooms.length) {
-        state.activeRoomId = state.rooms[0].id;
+      if (state.activeRoomId) {
+        const joinedRoom = state.rooms.find(r => r.id === state.activeRoomId && (r.participants || []).includes(state.user.id));
+        if (!joinedRoom) state.activeRoomId = null;
       }
     } else if (data.error) {
       toast(data.error);
@@ -1097,6 +1231,17 @@
     } else {
       render();
     }
+  }
+
+  async function loadSavedPosts() {
+    state.savedLoading = true;
+    render();
+    const data = await api('/api/posts.php?action=saved');
+    state.savedLoading = false;
+    if (data.ok) {
+      state.savedPosts = data.posts || [];
+    }
+    if (state.route === 'bookmarks') render();
   }
 
   async function loadPosts() {
@@ -1353,7 +1498,7 @@
             💬 <span>${(p.comments || []).length}</span>
           </button>
           ${canDelete ? `<button type="button" class="delete-action" data-delete-post="${esc(p.id)}" title="Delete post">🗑️</button>` : ''}
-          <button type="button" class="save-action ${saved ? 'saved' : ''}" data-save-post="${esc(p.id)}" title="Bookmark">
+          <button type="button" class="save-action ${saved ? 'saved' : ''}" data-save-post="${esc(p.id)}" title="${t('nav_bookmarks', 'Bookmark')}">
             🔖
           </button>
         </div>
@@ -1368,8 +1513,8 @@
             </div>
           `).join('')}
           <form class="comment-input-row" data-comment-form="${esc(p.id)}">
-            <input type="text" placeholder="Write a thoughtful reply…" required>
-            <button class="btn btn-sm btn-primary" type="submit">Send</button>
+            <input type="text" placeholder="${esc(t('reply_placeholder', 'Write a thoughtful reply…'))}" required>
+            <button class="btn btn-sm btn-primary" type="submit">${esc(t('send', 'Send'))}</button>
           </form>
         </div>
       </article>
@@ -1388,12 +1533,13 @@
     const u = state.user || { name: 'Member', handle: '@member', color: '#0E8A8C' };
     const unreadCount = getNotificationBadgeCount();
     const navItems = [
-      { id: 'home', label: state.lang === 'ur' ? 'ہوم فیڈ' : 'Home Feed', icon: 'home' },
-      { id: 'rooms', label: state.lang === 'ur' ? 'لائیو بیٹھک رومز' : 'Baithak Rooms', icon: 'radio', live: true },
-      { id: 'messages', label: state.lang === 'ur' ? 'پیغامات' : 'Messages', icon: 'send' },
-      { id: 'circles', label: state.lang === 'ur' ? 'سرکلز' : 'Circles', icon: 'compass' },
-      { id: 'notifications', label: state.lang === 'ur' ? 'اطلاعات' : 'Notifications', icon: 'bell', badge: unreadCount },
-      { id: 'profile', label: state.lang === 'ur' ? 'پروفائل اور سیٹنگز' : 'Profile & Settings', icon: 'settings' }
+      { id: 'home', label: t('nav_home', 'Home Feed'), icon: 'home' },
+      { id: 'rooms', label: t('nav_rooms', 'Baithak Rooms'), icon: 'radio', live: true },
+      { id: 'messages', label: t('nav_messages', 'Messages'), icon: 'send' },
+      { id: 'circles', label: t('nav_circles', 'Circles'), icon: 'compass' },
+      { id: 'bookmarks', label: t('nav_bookmarks', 'Bookmarks'), icon: 'bookmark' },
+      { id: 'notifications', label: t('nav_notifications', 'Notifications'), icon: 'bell', badge: unreadCount },
+      { id: 'profile', label: t('nav_profile', 'Profile & Settings'), icon: 'settings' }
     ];
 
     return `
@@ -1402,7 +1548,7 @@
           ${renderBrandLogoBox()}
           <div>
             <strong>baithak</strong>
-            <span class="brand-sub">a gathering place</span>
+            <span class="brand-sub">${esc(t('brand_sub', 'a gathering place'))}</span>
           </div>
         </div>
         <button type="button" class="profile-mini" data-route="profile" id="sidebarProfileMini">
@@ -1450,11 +1596,14 @@
         </button>
         <div class="search-wrap">
           <i data-lucide="search"></i>
-          <input type="text" id="globalSearchInput" placeholder="Search people, posts, #tags…" value="${esc(state.search)}">
+          <input type="text" id="globalSearchInput" placeholder="${esc(t('search_placeholder', 'Search people, posts, #tags…'))}" value="${esc(state.search)}">
           <button type="button" class="search-clear-btn ${state.search ? '' : 'hidden'}" id="clearGlobalSearchBtn" title="Clear search">✕</button>
         </div>
         <div class="topbar-mobile-actions">
-          <button type="button" class="icon-btn topbar-notif-btn ${state.route === 'notifications' ? 'active' : ''}" data-route="notifications" title="Notifications" aria-label="Notifications">
+          <button type="button" class="icon-btn topbar-notif-btn ${state.route === 'bookmarks' ? 'active' : ''}" data-route="bookmarks" title="${esc(t('nav_bookmarks', 'Bookmarks'))}" aria-label="Bookmarks">
+            <i data-lucide="bookmark"></i>
+          </button>
+          <button type="button" class="icon-btn topbar-notif-btn ${state.route === 'notifications' ? 'active' : ''}" data-route="notifications" title="${esc(t('notifications', 'Notifications'))}" aria-label="Notifications">
             <i data-lucide="bell"></i>
             <b id="mobileNotifBadge" class="topbar-badge ${unreadCount ? '' : 'hidden'}">${unreadCount || ''}</b>
           </button>
@@ -1469,22 +1618,23 @@
   function renderHome() {
     const u = state.user || { name: 'Friend', color: '#0E8A8C' };
     const moods = ['All', 'Chill', 'Curious', 'Focus', 'Need Advice'];
+    const moodLabel = (m) => t('mood_' + m.replace(/\s+/g, ''), m);
     return `
       <div class="content-grid">
         <div>
           <div class="welcome-row">
             <div>
-              <h1>Welcome back, <span>${esc(u.name.split(' ')[0])}</span></h1>
-              <p class="welcome-copy">Share thoughts, attach tracks, or join a synced Baithak listening room.</p>
+              <h1>${esc(t('welcome_back', 'Welcome back,'))} <span>${esc(u.name.split(' ')[0])}</span></h1>
+              <p class="welcome-copy">${esc(t('welcome_copy', 'Share thoughts, attach tracks, or join a synced Baithak listening room.'))}</p>
             </div>
-            <button type="button" class="btn btn-new-post" id="openComposerBtn"><i data-lucide="square-pen"></i><span>New Post</span></button>
+            <button type="button" class="btn btn-new-post" id="openComposerBtn"><i data-lucide="square-pen"></i><span>${esc(t('new_post', 'New Post'))}</span></button>
           </div>
 
           <div class="stories-section">
             <div class="stories-row">
               <div class="story-item" id="addStoryTrigger">
                 <div class="story-ring story-add"><span class="init">+</span></div>
-                <span>Add Story</span>
+                <span>${esc(t('add_story', 'Add Story'))}</span>
               </div>
               ${state.stories.map(s => `
                 <div class="story-item" data-view-story="${esc(s.id)}">
@@ -1501,18 +1651,18 @@
           <div class="quick-composer-card">
             <div class="qc-top">
               ${avatarHtml(u.name, u.color, 40)}
-              <button type="button" class="qc-input-trigger" id="qcTriggerBtn">What's on your mind? Share a verse, mood, or song…</button>
+              <button type="button" class="qc-input-trigger" id="qcTriggerBtn">${esc(t('qc_prompt', "What's on your mind? Share a verse, mood, or song…"))}</button>
             </div>
             <div class="qc-bar">
-              <button type="button" class="qc-action" id="qcSpotifyBtn"><i data-lucide="music"></i><span>Attach Music</span></button>
-              <button type="button" class="qc-action" id="qcPhotoBtn"><i data-lucide="image"></i><span>Upload Photo</span></button>
-              <button type="button" class="qc-action qc-post" id="qcPostBtn"><i data-lucide="send"></i><span>Post</span></button>
+              <button type="button" class="qc-action" id="qcSpotifyBtn"><i data-lucide="music"></i><span>${esc(t('attach_music', 'Attach Music'))}</span></button>
+              <button type="button" class="qc-action" id="qcPhotoBtn"><i data-lucide="image"></i><span>${esc(t('upload_photo', 'Upload Photo'))}</span></button>
+              <button type="button" class="qc-action qc-post" id="qcPostBtn"><i data-lucide="send"></i><span>${esc(t('post_btn', 'Post'))}</span></button>
             </div>
           </div>
 
           <div class="mood-tabs">
             ${moods.map(m => `
-              <button type="button" class="${state.mood === m ? 'selected' : ''}" data-mood="${esc(m)}">${esc(m)}</button>
+              <button type="button" class="${state.mood === m ? 'selected' : ''}" data-mood="${esc(m)}">${esc(moodLabel(m))}</button>
             `).join('')}
           </div>
 
@@ -1523,11 +1673,12 @@
         <aside class="right-rail">
           <div class="rail-card">
             <div class="rail-card-head">
-              <div><p class="eyebrow">HAPPENING NOW</p><h2>Live Baithak Rooms</h2></div>
-              <button type="button" class="small-link" data-route="rooms">All</button>
+              <div><p class="eyebrow">HAPPENING NOW</p><h2>${esc(t('live_rooms', 'Live Baithak Rooms'))}</h2></div>
+              <button type="button" class="small-link" data-route="rooms">${esc(t('all', 'All'))}</button>
             </div>
             ${state.rooms.map(r => {
               const joined = (r.participants || []).includes(u.id);
+              const requested = (r.joinRequests || []).includes(u.id);
               return `
                 <div class="live-room">
                   <div class="room-icon">🎙️</div>
@@ -1536,30 +1687,30 @@
                     <span><i class="live-dot"></i>${(r.participants || []).length} listening • ${esc(r.hostName)}</span>
                   </div>
                   ${joined
-                    ? `<button type="button" class="join-button joined" data-open-room="${esc(r.id)}">Open</button>`
-                    : `<button type="button" class="join-button" data-join-room="${esc(r.id)}">Join</button>`
+                    ? `<button type="button" class="join-button joined" data-open-room="${esc(r.id)}">${esc(t('open', 'Open'))}</button>`
+                    : `<button type="button" class="join-button" data-join-room="${esc(r.id)}">${requested ? esc(t('requested', 'Requested ⏳')) : esc(t('join', 'Join'))}</button>`
                   }
                 </div>
               `;
             }).join('')}
-            <button type="button" class="start-room" id="openCreateRoomBtn">+ Start a Baithak Room</button>
+            <button type="button" class="start-room" id="openCreateRoomBtn">${esc(t('start_room', '+ Start a Baithak Room'))}</button>
           </div>
 
           <div class="rail-card">
             <div class="rail-card-head">
-              <div><p class="eyebrow">COMMUNITIES</p><h2>Your Circles</h2></div>
-              <button type="button" class="small-link" data-route="circles">Explore</button>
+              <div><p class="eyebrow">COMMUNITIES</p><h2>${esc(t('your_circles', 'Your Circles'))}</h2></div>
+              <button type="button" class="small-link" data-route="circles">${esc(t('explore', 'Explore'))}</button>
             </div>
             ${state.circles.map(c => {
               const joined = (c.members || []).includes(u.id);
               return `
                 <div class="circle-row">
                   <div class="circle-icon">${esc(c.icon || '✨')}</div>
-                  <div class="grow">
+                  <div class="grow" style="cursor:pointer" data-open-circle="${esc(c.id)}">
                     <strong>${esc(c.name)}</strong>
                     <span>${(c.members || []).length} members</span>
                   </div>
-                  <button type="button" class="join-button" data-toggle-circle="${esc(c.id)}">${joined ? 'Joined' : 'Join'}</button>
+                  <button type="button" class="join-button" data-toggle-circle="${esc(c.id)}">${joined ? esc(t('joined', 'Joined')) : esc(t('join', 'Join'))}</button>
                 </div>
               `;
             }).join('')}
@@ -1687,19 +1838,25 @@
 
   function renderRoomHeaderHtml(room, canControl, roomPlaying) {
     const u = state.user || {};
+    const isHost = room.hostId === u.id;
     const isJoined = (room.participants || []).includes(u.id);
     const perm = room ? (room.musicPermission || 'everyone') : 'everyone';
     const permLabels = { host_only: 'Only Admin', moderators: 'Moderators', everyone: 'Everyone' };
+    const remStr = room.expiresAtMs ? formatCountdown(room.expiresAtMs) : '';
     return `
       <div>
-        <span style="color:var(--teal);font-weight:800;font-size:11px">● SYNCED FULL-SONG PARTY • ${esc(permLabels[perm] || 'Everyone')} • ${(room.participants || []).length} joined</span>
-        <h2 style="margin:4px 0 0;font-family:'Playfair Display',serif">${esc(room.title)}</h2>
+        <span style="color:var(--teal);font-weight:800;font-size:11px">● SYNCED PARTY • ${esc(permLabels[perm] || 'Everyone')} • ${(room.participants || []).length} joined ${room.requireApproval ? '• 🔒 Approval' : ''}</span>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:4px">
+          <h2 style="margin:0;font-family:'Playfair Display',serif">${esc(room.title)}</h2>
+          ${remStr ? `<span class="privacy-pill" id="roomCountdownBadge">⏱ ${esc(remStr)}</span>` : ''}
+        </div>
       </div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         ${isJoined
-          ? `<button type="button" class="btn btn-sm btn-danger-outline" data-leave-room="${esc(room.id)}">Leave Room</button>`
-          : `<button type="button" class="btn btn-sm btn-teal" data-join-room="${esc(room.id)}">Join Room</button>`
+          ? `<button type="button" class="btn btn-sm btn-danger-outline" data-leave-room="${esc(room.id)}">${esc(t('leave_room', 'Leave Room'))}</button>`
+          : `<button type="button" class="btn btn-sm btn-teal" data-join-room="${esc(room.id)}">${esc(t('join_room', 'Join Room'))}</button>`
         }
+        ${isHost ? `<button type="button" class="btn btn-sm btn-danger-outline" data-delete-room="${esc(room.id)}">${esc(t('delete_room', 'Delete Room'))}</button>` : ''}
         ${state.spotifyAuth.connected
           ? `<span class="tier-badge ${state.spotifyAuth.isPremium ? 'premium' : 'free'}">${state.spotifyAuth.isPremium ? 'Spotify Premium ✓' : 'Spotify Free (YouTube)'}</span>`
           : `<button type="button" class="spotify-connect-btn" id="connectSpotifyBtn">Connect Spotify</button>`
@@ -1726,26 +1883,91 @@
     const u = state.user || {};
     const perm = room.musicPermission || 'everyone';
     const mods = room.moderators || [];
+    const participants = room.participants || [];
+    const joinReqs = room.joinRequests || [];
     const otherUsers = state.users.filter(x => x.id !== u.id);
+    const nonParticipants = otherUsers.filter(x => !participants.includes(x.id));
     return `
       <div class="room-party-bar">
-        <div style="font-size:12px;font-weight:800;color:var(--ink)">Admin Music Controls</div>
-        <div class="perm-pills">
-          <button type="button" class="perm-pill ${perm === 'host_only' ? 'active' : ''}" data-room-perm="host_only">Only Me (Admin)</button>
-          <button type="button" class="perm-pill ${perm === 'moderators' ? 'active' : ''}" data-room-perm="moderators">Selected Moderators</button>
-          <button type="button" class="perm-pill ${perm === 'everyone' ? 'active' : ''}" data-room-perm="everyone">Everyone (Public)</button>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+          <div style="font-size:12px;font-weight:800;color:var(--ink)">Host Controls</div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <button type="button" class="perm-pill ${room.requireApproval ? 'active' : ''}" id="toggleRoomApprovalBtn">
+              ${room.requireApproval ? '🔒 Approval Required' : '🌐 Open Join'}
+            </button>
+            <select id="roomDurationSelect" style="font-size:11.5px;font-weight:700;padding:5px 10px;border-radius:999px;border:1px solid var(--line-strong);background:var(--paper)">
+              <option value="0" ${!room.durationMinutes ? 'selected' : ''}>⏱ No Time Limit</option>
+              <option value="15" ${room.durationMinutes === 15 ? 'selected' : ''}>⏱ 15 min session</option>
+              <option value="30" ${room.durationMinutes === 30 ? 'selected' : ''}>⏱ 30 min session</option>
+              <option value="60" ${room.durationMinutes === 60 ? 'selected' : ''}>⏱ 60 min session</option>
+              <option value="120" ${room.durationMinutes === 120 ? 'selected' : ''}>⏱ 2 hr session</option>
+            </select>
+          </div>
         </div>
-        ${perm === 'moderators' ? `
-          <div style="margin-top:10px">
-            <div style="font-size:11px;font-weight:700;color:var(--muted);margin-bottom:6px">Select who can change songs:</div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap">
-              ${otherUsers.map(member => {
-                const isMod = mods.includes(member.id);
-                return `<button type="button" class="mod-chip ${isMod ? 'active' : ''}" data-toggle-room-mod="${esc(member.id)}">${esc(member.name)} ${isMod ? '✓' : '+'}</button>`;
+
+        ${joinReqs.length ? `
+          <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)">
+            <div style="font-size:11.5px;font-weight:800;color:var(--saffron-ink);margin-bottom:6px">Join Requests (${joinReqs.length})</div>
+            <div style="display:flex;flex-direction:column;gap:6px">
+              ${joinReqs.map(reqId => {
+                const ru = state.users.find(x => x.id === reqId) || { id: reqId, name: 'Member', handle: '' };
+                return `
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;background:var(--paper);border-radius:10px;border:1px solid var(--line)">
+                    <span style="font-size:12px;font-weight:700">${esc(ru.name)} <small style="color:var(--muted)">${esc(ru.handle || '')}</small></span>
+                    <div style="display:flex;gap:6px">
+                      <button type="button" class="btn btn-sm btn-teal" data-room-decision="approve" data-target-user="${esc(reqId)}">Approve</button>
+                      <button type="button" class="btn btn-sm btn-outline" data-room-decision="decline" data-target-user="${esc(reqId)}">Decline</button>
+                    </div>
+                  </div>
+                `;
               }).join('')}
             </div>
           </div>
         ` : ''}
+
+        <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)">
+          <div style="font-size:11px;font-weight:700;color:var(--muted);margin-bottom:6px">Members in Room (${participants.length})</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+            ${participants.map(pid => {
+              const member = state.users.find(x => x.id === pid) || (pid === u.id ? u : { id: pid, name: 'Member' });
+              const isSelfHost = pid === u.id;
+              return `
+                <span class="mod-chip ${isSelfHost ? 'active' : ''}">
+                  ${esc(member.name)}${isSelfHost ? ' (Host)' : ''}
+                  ${!isSelfHost ? `<button type="button" data-kick-member="${esc(pid)}" title="Kick member" style="margin-left:4px;color:var(--danger);font-weight:800">✕</button>` : ''}
+                </span>
+              `;
+            }).join('')}
+          </div>
+          ${nonParticipants.length ? `
+            <div style="display:flex;gap:6px;align-items:center;margin-top:8px;flex-wrap:wrap">
+              <select id="addRoomMemberSelect" style="font-size:12px;padding:6px 10px;border-radius:10px;border:1px solid var(--line-strong);background:var(--paper);min-width:160px">
+                <option value="">+ Add member to room…</option>
+                ${nonParticipants.map(m => `<option value="${esc(m.id)}">${esc(m.name)} (${esc(m.handle)})</option>`).join('')}
+              </select>
+              <button type="button" class="btn btn-sm btn-teal" id="addRoomMemberBtn">Add</button>
+            </div>
+          ` : ''}
+        </div>
+
+        <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)">
+          <div style="font-size:11px;font-weight:700;color:var(--muted)">Music Permissions</div>
+          <div class="perm-pills">
+            <button type="button" class="perm-pill ${perm === 'host_only' ? 'active' : ''}" data-room-perm="host_only">Only Me (Admin)</button>
+            <button type="button" class="perm-pill ${perm === 'moderators' ? 'active' : ''}" data-room-perm="moderators">Selected Moderators</button>
+            <button type="button" class="perm-pill ${perm === 'everyone' ? 'active' : ''}" data-room-perm="everyone">Everyone (Public)</button>
+          </div>
+          ${perm === 'moderators' ? `
+            <div style="margin-top:8px">
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                ${otherUsers.filter(m => participants.includes(m.id)).map(member => {
+                  const isMod = mods.includes(member.id);
+                  return `<button type="button" class="mod-chip ${isMod ? 'active' : ''}" data-toggle-room-mod="${esc(member.id)}">${esc(member.name)} ${isMod ? '✓' : '+'}</button>`;
+                }).join('')}
+              </div>
+            </div>
+          ` : ''}
+        </div>
       </div>
     `;
   }
@@ -1786,28 +2008,24 @@
 
   function renderRooms() {
     const u = state.user || {};
-    const room = state.rooms.find(r => r.id === state.activeRoomId) || state.rooms[0];
-    const isHost = room && room.hostId === u.id;
-    const isJoined = room ? (room.participants || []).includes(u.id) : false;
-    const perm = room ? (room.musicPermission || 'everyone') : 'everyone';
-    const mods = room ? (room.moderators || []) : [];
-    const canControl = room ? (isHost || perm === 'everyone' || (perm === 'moderators' && mods.includes(u.id))) : false;
-    const pb = room && room.playback ? room.playback : null;
-    const roomPlaying = pb ? !!pb.isPlaying : false;
+    const activeCandidate = state.activeRoomId ? state.rooms.find(r => r.id === state.activeRoomId) : null;
+    const isJoined = !!(activeCandidate && (activeCandidate.participants || []).includes(u.id));
+    const room = isJoined ? activeCandidate : null;
 
-    lastRoomSignature = getRoomSignature(room, { isHost, canControlMusic: canControl });
-    lastRoomMessagesSig = room ? (room.messages || []).map(m => m.id).join(',') : '';
+    if (room) {
+      const isHost = room.hostId === u.id;
+      const perm = room.musicPermission || 'everyone';
+      const mods = room.moderators || [];
+      const canControl = isHost || perm === 'everyone' || (perm === 'moderators' && mods.includes(u.id));
+      const pb = room.playback || null;
+      const roomPlaying = pb ? !!pb.isPlaying : false;
 
-    return `
-      <div class="content-grid single">
-        <div class="welcome-row">
-          <div>
-            <h1>Baithak Rooms</h1>
-          </div>
-          <button type="button" class="btn btn-teal" id="openCreateRoomBtn">+ New Room</button>
-        </div>
-        ${room ? `
-          <div class="room-view">
+      lastRoomSignature = getRoomSignature(room, { isHost, canControlMusic: canControl });
+      lastRoomMessagesSig = (room.messages || []).map(m => m.id).join(',');
+
+      return `
+        <div class="content-grid single">
+          <div class="room-view full-room">
             <div class="room-stage">
               <div id="roomHeaderWrap" style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:12px;gap:10px;flex-wrap:wrap">
                 ${renderRoomHeaderHtml(room, canControl, roomPlaying)}
@@ -1818,36 +2036,74 @@
               </div>
 
               <div id="roomPartyBarWrap">${renderRoomPartyBarHtml(room, isHost)}</div>
-              <div id="roomJoinBannerWrap">
-                ${!isJoined ? `
-                  <div class="room-join-banner">
-                    <span>You haven't joined this room yet. Join to listen in sync and chat with the room!</span>
-                    <button type="button" class="btn btn-sm btn-teal" data-join-room="${esc(room.id)}">Join Room</button>
-                  </div>
-                ` : ''}
-              </div>
 
               <div class="room-chat-log" id="roomChatLog">
                 ${renderRoomChatHtml(room)}
               </div>
               <form class="comment-input-row" id="roomChatForm">
                 <input type="text" id="roomChatInput" placeholder="${canControl ? 'Say something in the room…' : 'Chat or request a song from the admin…'}" required>
-                <button class="btn btn-sm btn-teal" type="submit">Send</button>
+                <button class="btn btn-sm btn-teal" type="submit">${esc(t('send', 'Send'))}</button>
               </form>
             </div>
-            <div class="room-participants" id="roomParticipantsWrap">
-              ${renderRoomParticipantsHtml(room.id)}
-            </div>
           </div>
-        ` : ''}
+        </div>
+      `;
+    }
+
+    lastRoomSignature = '';
+    lastRoomMessagesSig = '';
+    return `
+      <div class="content-grid single">
+        <div class="welcome-row">
+          <div>
+            <h1>${esc(t('baithak_rooms', 'Baithak Rooms'))}</h1>
+            <p class="welcome-copy">Join a live listening room to see its chat and synced music.</p>
+          </div>
+          <button type="button" class="btn btn-teal" id="openCreateRoomBtn">${esc(t('new_room', '+ New Room'))}</button>
+        </div>
+        ${state.rooms.length === 0 ? `
+          <div class="rail-card"><p style="margin:0;color:var(--muted)">No live rooms right now. Start the first Baithak room!</p></div>
+        ` : `
+          <div class="circles-grid">
+            ${state.rooms.map(r => {
+              const joined = (r.participants || []).includes(u.id);
+              const requested = (r.joinRequests || []).includes(u.id);
+              const isHost = r.hostId === u.id;
+              const remStr = r.expiresAtMs ? formatCountdown(r.expiresAtMs) : '';
+              return `
+                <div class="rail-card circle-card">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
+                    <span class="privacy-pill ${r.requireApproval ? '' : 'public'}">${r.requireApproval ? '🔒 Approval' : '🌐 Open'}</span>
+                    ${remStr ? `<span class="mood-chip">⏱ ${esc(remStr)}</span>` : ''}
+                  </div>
+                  <h3 style="margin:0 0 6px">${esc(r.title)}</h3>
+                  <p class="circle-card-desc">${esc(r.topic || 'Late Night Chill')} • Host: ${esc(r.hostName)} • ${(r.participants || []).length} joined</p>
+                  <div class="circle-card-actions" style="gap:8px;flex-wrap:wrap">
+                    ${joined ? `
+                      <button type="button" class="btn btn-sm btn-teal" data-open-room="${esc(r.id)}">Enter Room</button>
+                    ` : `
+                      <button type="button" class="btn btn-sm ${requested ? 'btn-outline' : 'btn-teal'}" data-join-room="${esc(r.id)}">
+                        ${requested ? esc(t('requested', 'Requested ⏳')) : esc(t('join_room', 'Join Room'))}
+                      </button>
+                    `}
+                    ${isHost ? `<button type="button" class="btn btn-sm btn-danger-outline" data-delete-room="${esc(r.id)}">Delete</button>` : ''}
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `}
       </div>
     `;
   }
 
   function updateRoomViewInPlace() {
-    const room = state.rooms.find(r => r.id === state.activeRoomId) || state.rooms[0];
-    if (!room) return;
     const u = state.user || {};
+    const room = state.activeRoomId ? state.rooms.find(r => r.id === state.activeRoomId) : null;
+    if (!room || !(room.participants || []).includes(u.id)) {
+      render();
+      return;
+    }
     const isHost = room.hostId === u.id;
     const perm = room.musicPermission || 'everyone';
     const mods = room.moderators || [];
@@ -1866,7 +2122,6 @@
     const npEl = document.getElementById('roomNowPlayingWrap');
     const partyEl = document.getElementById('roomPartyBarWrap');
     const chatEl = document.getElementById('roomChatLog');
-    const partEl = document.getElementById('roomParticipantsWrap');
 
     if (!headerEl || !chatEl) {
       render();
@@ -1880,8 +2135,12 @@
       prevObj.id !== curObj.id ||
       prevObj.title !== curObj.title ||
       prevObj.perm !== curObj.perm ||
+      prevObj.reqApp !== curObj.reqApp ||
+      prevObj.exp !== curObj.exp ||
       prevObj.joined !== curObj.joined ||
       JSON.stringify(prevObj.mods) !== JSON.stringify(curObj.mods) ||
+      JSON.stringify(prevObj.parts) !== JSON.stringify(curObj.parts) ||
+      JSON.stringify(prevObj.reqs) !== JSON.stringify(curObj.reqs) ||
       prevObj.trackId !== curObj.trackId ||
       prevObj.playing !== curObj.playing ||
       prevObj.host !== curObj.host ||
@@ -1896,26 +2155,12 @@
           : `<div style="padding:10px 14px;border-radius:12px;background:var(--cream);font-size:12.5px;color:var(--muted);margin-bottom:12px">No track playing yet.${canControl ? ' Queue a song above to start the synced party!' : ''}</div>`;
       }
       if (partyEl) partyEl.innerHTML = renderRoomPartyBarHtml(room, isHost);
-      const joinBannerWrap = document.getElementById('roomJoinBannerWrap');
-      if (joinBannerWrap) {
-        const isJoined = (room.participants || []).includes(u.id);
-        joinBannerWrap.innerHTML = !isJoined ? `
-          <div class="room-join-banner">
-            <span>You haven't joined this room yet. Join to listen in sync and chat with the room!</span>
-            <button type="button" class="btn btn-sm btn-teal" data-join-room="${esc(room.id)}">Join Room</button>
-          </div>
-        ` : '';
-      }
     }
 
     if (newMsgSig !== lastRoomMessagesSig) {
       chatEl.innerHTML = renderRoomChatHtml(room);
       chatEl.scrollTop = chatEl.scrollHeight;
       lastRoomMessagesSig = newMsgSig;
-    }
-
-    if (partEl && (prevObj.parts !== curObj.parts || JSON.stringify(prevObj.rooms) !== JSON.stringify(curObj.rooms))) {
-      partEl.innerHTML = renderRoomParticipantsHtml(room.id);
     }
 
     lastRoomSignature = newSig;
@@ -2048,13 +2293,13 @@
           <div class="thread-list" id="dmThreadList">
             <div class="dm-list-head">
               <div>
-                <strong>Messages</strong>
+                <strong>${esc(t('messages', 'Messages'))}</strong>
                 <span style="display:block;font-size:11px;color:var(--muted)">${esc((state.user && state.user.handle) || '')}</span>
               </div>
             </div>
             <div class="dm-search-box">
               <i data-lucide="search"></i>
-              <input type="text" id="dmSearchInput" placeholder="Search chats or people…" value="${esc(state.dmSearch)}">
+              <input type="text" id="dmSearchInput" placeholder="${esc(t('search_dms', 'Search chats or people…'))}" value="${esc(state.dmSearch)}">
             </div>
             <div class="dm-thread-items" id="dmThreadItems">
               ${renderDmThreadItemsHtml()}
@@ -2075,11 +2320,11 @@
             ` : `
               <div class="dm-empty-panel">
                 <div class="dm-empty-icon"><i data-lucide="send"></i></div>
-                <h3 style="margin:0 0 6px;font-family:'Playfair Display',serif;font-size:20px">Your Messages</h3>
+                <h3 style="margin:0 0 6px;font-family:'Playfair Display',serif;font-size:20px">${esc(t('your_messages', 'Your Messages'))}</h3>
                 <p style="margin:0 0 16px;color:var(--muted);font-size:13px;max-width:290px">
                   Select a recent conversation on the left or search someone to start a new chat.
                 </p>
-                <button type="button" class="btn btn-sm btn-teal" id="focusDmSearchBtn">New Message</button>
+                <button type="button" class="btn btn-sm btn-teal" id="focusDmSearchBtn">${esc(t('new_message', 'New Message'))}</button>
               </div>
             `}
           </div>
@@ -2099,7 +2344,7 @@
     const header = document.getElementById('dmChatHeader');
     if (header) {
       header.innerHTML = renderDmHeaderHtml(activePeer);
-      if (window.lucide) lucide.createIcons();
+      if (window.lucide) lucide.createIcons({ attrs: { 'stroke-width': 2.1 }, nameAttr: 'data-lucide' });
     }
     const log = document.getElementById('dmChatLog');
     if (log) {
@@ -2110,22 +2355,66 @@
 
   function renderCircles() {
     const u = state.user || {};
+    const activeCircle = state.activeCircleId
+      ? state.circles.find(c => c.id === state.activeCircleId)
+      : null;
+
+    if (activeCircle) {
+      const joined = (activeCircle.members || []).includes(u.id);
+      const circlePosts = state.posts.filter(p => (p.circle || '').toLowerCase() === (activeCircle.name || '').toLowerCase());
+      return `
+        <div class="content-grid single">
+          <div class="rail-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px">
+              <button type="button" class="btn btn-sm btn-outline" id="backToCirclesBtn">← All Circles</button>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button type="button" class="btn btn-sm ${joined ? 'btn-outline' : 'btn-teal'}" data-toggle-circle="${esc(activeCircle.id)}">
+                  ${joined ? 'Joined ✓' : 'Join Circle'}
+                </button>
+                <button type="button" class="btn btn-sm btn-teal" id="openCircleComposerBtn">+ Post in Circle</button>
+              </div>
+            </div>
+            <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+              <div class="circle-icon" style="width:52px;height:52px;font-size:24px">${esc(activeCircle.icon || '✨')}</div>
+              <div>
+                <h2 style="margin:0">${esc(activeCircle.name)}</h2>
+                <div style="font-size:12px;color:var(--muted)">${(activeCircle.members || []).length} members • ${esc(activeCircle.description)}</div>
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <h2 style="margin:0 0 12px;font-family:'Playfair Display',serif">Posts in ${esc(activeCircle.name)}</h2>
+            ${circlePosts.length === 0
+              ? `<div class="rail-card"><p style="margin:0;color:var(--muted)">No posts in this circle yet. Start the conversation!</p></div>`
+              : circlePosts.map(p => renderPostCard(p, u)).join('')}
+          </div>
+        </div>
+      `;
+    }
+
     return `
       <div class="content-grid single">
         <div class="welcome-row">
           <div>
-            <h1>Baithak Circles</h1>
+            <h1>${esc(t('circles_title', 'Baithak Circles'))}</h1>
+            <p class="welcome-copy">Join communities, create your own circle, or post directly inside a topic.</p>
           </div>
+          <button type="button" class="btn btn-teal" id="openCreateCircleBtn">${esc(t('new_circle', '+ New Circle'))}</button>
         </div>
         <div class="circles-grid">
           ${state.circles.map(c => {
             const joined = (c.members || []).includes(u.id);
             return `
               <div class="rail-card circle-card">
-                <div style="font-size:28px;margin-bottom:8px">${esc(c.icon)}</div>
-                <h3 style="margin:0 0 6px">${esc(c.name)}</h3>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
+                  <div style="font-size:28px">${esc(c.icon)}</div>
+                  <span class="mood-chip">${(c.members || []).length} members</span>
+                </div>
+                <h3 style="margin:0 0 6px;cursor:pointer" data-open-circle="${esc(c.id)}">${esc(c.name)}</h3>
                 <p class="circle-card-desc">${esc(c.description)}</p>
-                <div class="circle-card-actions">
+                <div class="circle-card-actions" style="gap:8px;flex-wrap:wrap">
+                  <button type="button" class="btn btn-sm btn-outline" data-open-circle="${esc(c.id)}">${esc(t('open', 'Open'))}</button>
                   <button type="button" class="btn btn-sm ${joined ? 'btn-outline' : 'btn-teal'}" data-toggle-circle="${esc(c.id)}">
                     ${joined ? 'Joined ✓' : 'Join Circle'}
                   </button>
@@ -2134,6 +2423,28 @@
             `;
           }).join('')}
         </div>
+      </div>
+    `;
+  }
+
+  function renderBookmarks() {
+    const u = state.user || {};
+    const list = state.savedPosts.length
+      ? state.savedPosts
+      : state.posts.filter(p => (p.savedBy || []).includes(u.id));
+    return `
+      <div class="content-grid single">
+        <div class="welcome-row">
+          <div>
+            <h1>${esc(t('bookmarks_title', 'Saved Bookmarks'))}</h1>
+            <p class="welcome-copy">Your saved posts and tracks collected in one folder.</p>
+          </div>
+        </div>
+        ${state.savedLoading && list.length === 0 ? `
+          <div class="rail-card"><p style="margin:0;color:var(--muted)">Loading saved posts…</p></div>
+        ` : list.length === 0 ? `
+          <div class="rail-card"><p style="margin:0;color:var(--muted)">${esc(t('bookmarks_empty', 'No saved posts yet. Tap 🔖 on any post to bookmark it here.'))}</p></div>
+        ` : list.map(p => renderPostCard(p, u)).join('')}
       </div>
     `;
   }
@@ -2213,14 +2524,14 @@
 
         <div class="rail-card">
           <div class="rail-card-head" style="margin-bottom:14px">
-            <h2>Profile & Settings</h2>
+            <h2>${esc(t('profile_settings', 'Profile & Settings'))}</h2>
             <span class="privacy-pill ${u.isPrivate ? '' : 'public'}">${u.isPrivate ? '🔒 Private Account' : '🌐 Public Account'}</span>
           </div>
           <div style="display:flex;align-items:center;gap:16px;margin-bottom:18px;flex-wrap:wrap">
             ${avatarHtml(u.name, currentColor, 72)}
             <div style="min-width:0">
               <h3 style="margin:0">${esc(u.name)}</h3>
-              <div style="color:var(--muted);font-size:13px;word-break:break-word">${esc(u.handle)} • ${esc(u.email)}</div>
+              <div style="color:var(--muted);font-size:13px;word-break:break-word">${esc(u.handle)}</div>
               <div class="profile-stats">
                 <span><b>${myPosts.length}</b> Posts</span>
                 <button type="button" class="stat-btn" data-open-follow-list="followers" data-follow-scope="self"><b>${(u.followers || []).length}</b> Followers</button>
@@ -2245,11 +2556,11 @@
         </div>
 
         <div class="rail-card">
-          <h2 style="margin-bottom:6px">Preferences</h2>
+          <h2 style="margin-bottom:6px">${esc(t('preferences', 'Preferences'))}</h2>
           <div class="settings-row">
             <div>
               <strong style="display:block;font-size:14px">Email Address</strong>
-              <span style="font-size:11.5px;color:var(--muted);display:block;margin-top:2px;word-break:break-word">${esc(u.email || '')}</span>
+              <span style="font-size:11.5px;color:var(--muted);display:block;margin-top:2px;word-break:break-word">${esc(maskEmail(u.email || ''))} (Hidden from profile)</span>
             </div>
             <button type="button" class="btn btn-sm btn-outline" id="openChangeEmailBtn">Change Email</button>
           </div>
@@ -2299,11 +2610,24 @@
             </div>
           </div>
           <div class="settings-row">
-            <div><strong style="display:block;font-size:14px">Account</strong></div>
-            <button type="button" class="btn btn-sm btn-danger-outline" id="settingsLogoutBtn">
-              <i data-lucide="log-out"></i>
-              <span>Log out</span>
+            <div><strong style="display:block;font-size:14px">Saved Posts</strong></div>
+            <button type="button" class="btn btn-sm btn-outline" data-route="bookmarks">
+              <i data-lucide="bookmark"></i>
+              <span>${esc(t('nav_bookmarks', 'Bookmarks'))}</span>
             </button>
+          </div>
+          <div class="settings-row">
+            <div>
+              <strong style="display:block;font-size:14px">Account</strong>
+              <span style="font-size:11.5px;color:var(--muted);display:block;margin-top:2px">Log out, temporarily deactivate, or permanently delete</span>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button type="button" class="btn btn-sm btn-outline" id="openManageAccountBtn">Deactivate / Delete</button>
+              <button type="button" class="btn btn-sm btn-danger-outline" id="settingsLogoutBtn">
+                <i data-lucide="log-out"></i>
+                <span>${esc(t('log_out', 'Log out'))}</span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -2493,6 +2817,14 @@
                   <option value="Focus">Focus</option>
                   <option value="Need Advice">Need Advice</option>
                 </select>
+                <select id="postCircleSelect" style="background:var(--cream);border:1px solid var(--line);border-radius:10px;padding:8px 12px">
+                  <option value="General Baithak">General Baithak</option>
+                  ${state.circles.map(c => {
+                    const activeCircle = state.activeCircleId ? state.circles.find(x => x.id === state.activeCircleId) : null;
+                    const sel = activeCircle && activeCircle.name === c.name ? 'selected' : '';
+                    return `<option value="${esc(c.name)}" ${sel}>${esc(c.icon || '✨')} ${esc(c.name)}</option>`;
+                  }).join('')}
+                </select>
                 <label class="btn btn-sm btn-outline" style="cursor:pointer" id="postPhotoLabel">
                   📷 Photo <input type="file" id="postImageFile" accept="image/*" class="hidden">
                 </label>
@@ -2532,6 +2864,23 @@
               <div class="field"><label>Room Title</label><input type="text" name="title" placeholder="e.g., Late Night Ghazals & Chai" required></div>
               <div class="field"><label>Topic</label><input type="text" name="topic" placeholder="Music, Poetry, Tech…"></div>
               <div class="field">
+                <label>Room Access</label>
+                <select name="requireApproval">
+                  <option value="1" selected>🔒 Admin Approval Required to Join</option>
+                  <option value="0">🌐 Open (Anyone can join)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Session Time Limit</label>
+                <select name="durationMinutes">
+                  <option value="0">No Time Limit</option>
+                  <option value="15">15 Minutes (Auto-expire)</option>
+                  <option value="30">30 Minutes (Auto-expire)</option>
+                  <option value="60">60 Minutes (Auto-expire)</option>
+                  <option value="120">2 Hours (Auto-expire)</option>
+                </select>
+              </div>
+              <div class="field">
                 <label>Who can change songs?</label>
                 <select name="musicPermission">
                   <option value="host_only">Only Me (Admin)</option>
@@ -2540,6 +2889,66 @@
                 </select>
               </div>
               <button class="btn btn-teal" style="width:100%" type="submit">Go Live</button>
+            </form>
+          </div>
+        </div>
+      `;
+    } else if (state.modal === 'create_circle') {
+      wrap.innerHTML = `
+        <div class="modal-backdrop" id="closeModalBackdrop">
+          <div class="modal" style="width:min(440px,100%)">
+            <div class="modal-head">
+              <h2>Create a Baithak Circle</h2>
+              <button type="button" class="icon-btn" id="closeModalBtn" title="Close">✕</button>
+            </div>
+            <form id="createCircleForm">
+              <div class="field"><label>Circle Name</label><input type="text" name="name" placeholder="e.g., Desi Hip-Hop, Chai & Poetry" maxlength="60" required></div>
+              <div class="field"><label>Icon (Emoji)</label><input type="text" name="icon" value="✨" maxlength="8"></div>
+              <div class="field"><label>Description</label><textarea name="description" rows="3" placeholder="What is this community circle about?" maxlength="200"></textarea></div>
+              <button class="btn btn-teal" style="width:100%" type="submit">Create Circle</button>
+            </form>
+          </div>
+        </div>
+      `;
+    } else if (state.modal === 'confirm_delete_room') {
+      wrap.innerHTML = `
+        <div class="modal-backdrop" id="closeModalBackdrop">
+          <div class="modal" style="width:min(400px,100%)">
+            <div class="modal-head">
+              <h2>Delete this room?</h2>
+              <button type="button" class="icon-btn" id="closeModalBtn" title="Close">✕</button>
+            </div>
+            <p style="margin:0 0 18px;font-size:13.5px;color:var(--muted)">This will close the live room and remove all chat & playback for everyone.</p>
+            <div style="display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap">
+              <button type="button" class="btn btn-sm btn-outline" id="cancelLogoutModalBtn">Cancel</button>
+              <button type="button" class="btn btn-sm btn-danger-outline" id="confirmDeleteRoomBtn">Delete Room</button>
+            </div>
+          </div>
+        </div>
+      `;
+    } else if (state.modal === 'manage_account') {
+      wrap.innerHTML = `
+        <div class="modal-backdrop" id="closeModalBackdrop">
+          <div class="modal" style="width:min(440px,100%)">
+            <div class="modal-head">
+              <h2>Deactivate or Delete Account</h2>
+              <button type="button" class="icon-btn" id="closeModalBtn" title="Close">✕</button>
+            </div>
+            <p style="margin:0 0 12px;font-size:13px;color:var(--muted);line-height:1.5">
+              <strong>Deactivate:</strong> Temporarily hides your profile and posts until you sign back in.<br>
+              <strong>Delete:</strong> Permanently erases your account, posts, messages, and rooms.
+            </p>
+            ${state.accountActionError ? `<div class="auth-error">${esc(state.accountActionError)}</div>` : ''}
+            <form id="manageAccountForm">
+              <div class="field">
+                <label>Action</label>
+                <select name="mode">
+                  <option value="deactivate">Temporarily Deactivate Account</option>
+                  <option value="delete">Permanently Delete Account</option>
+                </select>
+              </div>
+              <div class="field"><label>Confirm Password</label><input type="password" name="password" placeholder="Enter your current password" required></div>
+              <button class="btn btn-danger-outline" style="width:100%" type="submit">Continue</button>
             </form>
           </div>
         </div>
@@ -2674,7 +3083,7 @@
         </div>
       `;
     }
-    if (window.lucide) lucide.createIcons();
+    if (window.lucide) lucide.createIcons({ attrs: { 'stroke-width': 2.1 }, nameAttr: 'data-lucide' });
   }
 
   function updateGlobalPlayerButtons() {
@@ -2811,11 +3220,11 @@
 
   function renderMobileNav() {
     const items = [
-      { id: 'home', label: 'Feed', icon: 'home' },
-      { id: 'rooms', label: 'Rooms', icon: 'radio' },
-      { id: 'messages', label: 'DMs', icon: 'send' },
-      { id: 'circles', label: 'Circles', icon: 'compass' },
-      { id: 'profile', label: 'Settings', icon: 'settings' }
+      { id: 'home', label: t('mob_feed', 'Feed'), icon: 'home' },
+      { id: 'rooms', label: t('mob_rooms', 'Rooms'), icon: 'radio' },
+      { id: 'messages', label: t('mob_dms', 'DMs'), icon: 'send' },
+      { id: 'circles', label: t('mob_circles', 'Circles'), icon: 'compass' },
+      { id: 'profile', label: t('mob_settings', 'Settings'), icon: 'settings' }
     ];
     return `
       <nav class="mobile-nav" aria-label="Mobile Navigation">
@@ -2992,7 +3401,7 @@
       document.getElementById('app').innerHTML = renderAuthScreen();
       renderModal();
       renderGlobalPlayer();
-      if (window.lucide) lucide.createIcons();
+      if (window.lucide) lucide.createIcons({ attrs: { 'stroke-width': 2.1 }, nameAttr: 'data-lucide' });
       return;
     }
 
@@ -3009,6 +3418,7 @@
     else if (state.route === 'rooms') mainView = renderRooms();
     else if (state.route === 'messages') mainView = renderMessages();
     else if (state.route === 'circles') mainView = renderCircles();
+    else if (state.route === 'bookmarks') mainView = renderBookmarks();
     else if (state.route === 'notifications') mainView = renderNotifications();
     else if (state.route === 'profile') mainView = renderProfile();
 
@@ -3032,7 +3442,7 @@
           ${renderMobileNav()}
         </div>
       `;
-      if (window.lucide) lucide.createIcons();
+      if (window.lucide) lucide.createIcons({ attrs: { 'stroke-width': 2.1 }, nameAttr: 'data-lucide' });
     } else {
       updateShellChromeInPlace();
       const mount = document.getElementById('mainViewMount');
@@ -3043,7 +3453,7 @@
           void mount.offsetWidth;
           mount.classList.add('route-animate');
         }
-        if (window.lucide) lucide.createIcons({ attrs: {}, nameAttr: 'data-lucide' });
+        if (window.lucide) lucide.createIcons({ attrs: { 'stroke-width': 2.1 }, nameAttr: 'data-lucide' });
       }
     }
 
@@ -3197,10 +3607,17 @@
       if (res.ok) {
         state.user = res.user;
         toast(nextPrivate ? 'Account is now Private' : 'Account is now Public');
-        await loadBootstrap();
+        render();
       } else {
         toast(res.error || 'Could not update account privacy');
       }
+      return;
+    }
+
+    if (e.target.closest('#openManageAccountBtn')) {
+      state.accountActionError = '';
+      state.modal = 'manage_account';
+      renderModal();
       return;
     }
 
@@ -3246,6 +3663,12 @@
         render();
         await loadDmThreads();
         startDmPolling();
+      } else if (nextRoute === 'bookmarks') {
+        render();
+        await loadSavedPosts();
+      } else if (nextRoute === 'circles') {
+        state.activeCircleId = null;
+        render();
       } else if (nextRoute === 'rooms' && state.activeRoomId) {
         render();
         await syncRoomState(state.activeRoomId, true);
@@ -3271,6 +3694,7 @@
 
     if (e.target.closest('#toggleLangBtn, #settingsLangBtn')) {
       state.lang = state.lang === 'en' ? 'ur' : 'en';
+      localStorage.setItem('baithak_lang', state.lang);
       render();
       return;
     }
@@ -3497,6 +3921,37 @@
       return;
     }
 
+    if (e.target.closest('#openCreateCircleBtn')) {
+      state.modal = 'create_circle';
+      renderModal();
+      return;
+    }
+
+    const openCircleBtn = e.target.closest('[data-open-circle]');
+    if (openCircleBtn) {
+      state.activeCircleId = openCircleBtn.getAttribute('data-open-circle');
+      state.route = 'circles';
+      stopAllPollers();
+      render();
+      return;
+    }
+
+    if (e.target.closest('#backToCirclesBtn')) {
+      state.activeCircleId = null;
+      render();
+      return;
+    }
+
+    if (e.target.closest('#openCircleComposerBtn')) {
+      state.modal = 'composer';
+      state.selectedTrack = null;
+      state.selectedPhotoName = '';
+      state.spotifyQuery = '';
+      state.spotifyError = '';
+      renderModal();
+      return;
+    }
+
     if (e.target.closest('#openCreateRoomBtn')) {
       state.modal = 'create_room';
       renderModal();
@@ -3646,9 +4101,10 @@
     if (e.target.closest('#submitPostBtn')) {
       if (isSubmittingAction) return;
       const btn = e.target.closest('#submitPostBtn');
-      const text = document.getElementById('postTextInput')?.value || '';
-      const mood = document.getElementById('postMoodSelect')?.value || 'Chill';
-      const fileInput = document.getElementById('postImageFile');
+        const text = document.getElementById('postTextInput')?.value || '';
+        const mood = document.getElementById('postMoodSelect')?.value || 'Chill';
+        const circle = document.getElementById('postCircleSelect')?.value || 'General Baithak';
+        const fileInput = document.getElementById('postImageFile');
       isSubmittingAction = true;
       if (btn) btn.disabled = true;
       try {
@@ -3672,14 +4128,15 @@
         }
         const res = await api('/api/posts.php?action=create', {
           method: 'POST',
-          body: { text, mood, track: trackToPost, images }
+          body: { text, mood, circle, track: trackToPost, images }
         });
         if (res.ok) {
           state.modal = null;
           state.selectedTrack = null;
           state.selectedPhotoName = '';
+          if (res.post) state.posts.unshift(res.post);
           toast('Published to Baithak!');
-          await loadPosts();
+          render();
         } else {
           toast(res.error || 'Could not publish post');
         }
@@ -3814,15 +4271,36 @@
     }
 
     const likeBtn = e.target.closest('[data-like-post]');
-    if (likeBtn) {
+    if (likeBtn && state.user) {
       const postId = likeBtn.getAttribute('data-like-post');
+      const uid = state.user.id;
+      const lists = [state.posts, state.savedPosts, state.searchResults.posts, state.viewingProfilePosts];
+      const targetPost = lists.map(a => (a || []).find(x => x.id === postId)).find(Boolean);
+      const prevLikes = targetPost ? [...(targetPost.likes || [])] : null;
+      if (targetPost) {
+        const idx = targetPost.likes.indexOf(uid);
+        const nextLikes = [...targetPost.likes];
+        if (idx >= 0) nextLikes.splice(idx, 1);
+        else nextLikes.push(uid);
+        lists.forEach(arr => {
+          const p = (arr || []).find(x => x.id === postId);
+          if (p) p.likes = nextLikes;
+        });
+        updateSinglePostCardInPlace(postId);
+      }
       const res = await api('/api/posts.php?action=like', { method: 'POST', body: { postId } });
       if (res.ok) {
-        [state.posts, state.searchResults.posts, state.viewingProfilePosts].forEach(arr => {
+        lists.forEach(arr => {
           const p = (arr || []).find(x => x.id === postId);
           if (p) p.likes = res.likes;
         });
         if (!updateSinglePostCardInPlace(postId)) render();
+      } else if (prevLikes) {
+        lists.forEach(arr => {
+          const p = (arr || []).find(x => x.id === postId);
+          if (p) p.likes = prevLikes;
+        });
+        updateSinglePostCardInPlace(postId);
       }
       return;
     }
@@ -3834,6 +4312,7 @@
       if (res.ok) {
         toast('Post deleted');
         state.posts = state.posts.filter(p => p.id !== postId);
+        state.savedPosts = state.savedPosts.filter(p => p.id !== postId);
         state.viewingProfilePosts = state.viewingProfilePosts.filter(p => p.id !== postId);
         state.searchResults.posts = state.searchResults.posts.filter(p => p.id !== postId);
         render();
@@ -3844,16 +4323,48 @@
     }
 
     const saveBtn = e.target.closest('[data-save-post]');
-    if (saveBtn) {
+    if (saveBtn && state.user) {
       const postId = saveBtn.getAttribute('data-save-post');
+      const uid = state.user.id;
+      const lists = [state.posts, state.savedPosts, state.searchResults.posts, state.viewingProfilePosts];
+      const targetPost = lists.map(a => (a || []).find(x => x.id === postId)).find(Boolean);
+      const prevSaved = targetPost ? [...(targetPost.savedBy || [])] : null;
+      let optimisticSaved = false;
+      if (targetPost) {
+        const idx = targetPost.savedBy.indexOf(uid);
+        const nextSaved = [...targetPost.savedBy];
+        if (idx >= 0) {
+          nextSaved.splice(idx, 1);
+          optimisticSaved = false;
+        } else {
+          nextSaved.push(uid);
+          optimisticSaved = true;
+        }
+        lists.forEach(arr => {
+          const p = (arr || []).find(x => x.id === postId);
+          if (p) p.savedBy = nextSaved;
+        });
+        updateSinglePostCardInPlace(postId);
+      }
       const res = await api('/api/posts.php?action=save', { method: 'POST', body: { postId } });
       if (res.ok) {
         toast(res.saved ? 'Saved to bookmarks' : 'Removed from bookmarks');
-        [state.posts, state.searchResults.posts, state.viewingProfilePosts].forEach(arr => {
+        lists.forEach(arr => {
           const p = (arr || []).find(x => x.id === postId);
           if (p && res.savedBy) p.savedBy = res.savedBy;
         });
-        if (!updateSinglePostCardInPlace(postId)) render();
+        if (!res.saved && state.route === 'bookmarks') {
+          state.savedPosts = state.savedPosts.filter(p => p.id !== postId);
+          render();
+        } else if (!updateSinglePostCardInPlace(postId)) {
+          render();
+        }
+      } else if (prevSaved) {
+        lists.forEach(arr => {
+          const p = (arr || []).find(x => x.id === postId);
+          if (p) p.savedBy = prevSaved;
+        });
+        updateSinglePostCardInPlace(postId);
       }
       return;
     }
@@ -3867,15 +4378,30 @@
     const moodBtn = e.target.closest('[data-mood]');
     if (moodBtn) {
       state.mood = moodBtn.getAttribute('data-mood');
+      document.querySelectorAll('.mood-tabs button').forEach(b => {
+        b.classList.toggle('selected', b.getAttribute('data-mood') === state.mood);
+      });
       await loadPosts();
       return;
     }
 
     const circleBtn = e.target.closest('[data-toggle-circle]');
-    if (circleBtn) {
+    if (circleBtn && state.user) {
       const circleId = circleBtn.getAttribute('data-toggle-circle');
-      await api('/api/social.php?action=toggle_circle', { method: 'POST', body: { circleId } });
-      await loadBootstrap();
+      const uid = state.user.id;
+      const circle = state.circles.find(c => c.id === circleId);
+      if (circle) {
+        const members = Array.isArray(circle.members) ? [...circle.members] : [];
+        const idx = members.indexOf(uid);
+        if (idx >= 0) members.splice(idx, 1);
+        else members.push(uid);
+        circle.members = members;
+        render();
+      }
+      const res = await api('/api/social.php?action=toggle_circle', { method: 'POST', body: { circleId } });
+      if (res.ok) {
+        toast(res.joined ? 'Joined circle!' : 'Left circle');
+      }
       return;
     }
 
@@ -3898,17 +4424,33 @@
         method: 'POST',
         body: { roomId }
       });
-      if (res.ok && res.room) {
+      if (!res.ok) {
+        toast(res.error || 'Could not join room');
+        if (res.expired) {
+          state.rooms = state.rooms.filter(r => r.id !== roomId);
+          render();
+        }
+        return;
+      }
+      if (res.room) {
         const idx = state.rooms.findIndex(r => r.id === roomId);
         if (idx >= 0) state.rooms[idx] = res.room;
         else state.rooms.unshift(res.room);
       }
-      state.activeRoomId = roomId;
-      state.route = 'rooms';
-      render();
-      await syncRoomState(state.activeRoomId, true);
-      startRoomPolling();
-      toast('Joined room!');
+      if (res.pendingApproval) {
+        toast('Join request sent — waiting for host approval');
+        render();
+      } else if (res.requestCancelled) {
+        toast('Room join request cancelled');
+        render();
+      } else {
+        state.activeRoomId = roomId;
+        state.route = 'rooms';
+        render();
+        await syncRoomState(state.activeRoomId, true);
+        startRoomPolling();
+        toast('Joined room!');
+      }
       return;
     }
 
@@ -3925,10 +4467,134 @@
         if (state.nowPlayingRoomTitle === res.room.title) {
           stopGlobalPlayer();
         }
+      } else {
+        stopGlobalPlayer();
+      }
+      if (state.activeRoomId === roomId) {
+        state.activeRoomId = null;
+        state.activeRoomAccess = { isHost: false, canControlMusic: false, isJoined: false };
       }
       stopRoomPolling();
       toast('Left room');
       render();
+      return;
+    }
+
+    const deleteRoomBtn = e.target.closest('[data-delete-room]');
+    if (deleteRoomBtn) {
+      state.deletingRoomId = deleteRoomBtn.getAttribute('data-delete-room');
+      state.modal = 'confirm_delete_room';
+      renderModal();
+      return;
+    }
+
+    if (e.target.closest('#confirmDeleteRoomBtn') && state.deletingRoomId) {
+      const roomId = state.deletingRoomId;
+      const res = await api('/api/social.php?action=delete_room', {
+        method: 'POST',
+        body: { roomId }
+      });
+      state.modal = null;
+      state.deletingRoomId = null;
+      if (res.ok) {
+        const removed = state.rooms.find(r => r.id === roomId);
+        state.rooms = state.rooms.filter(r => r.id !== roomId);
+        if (state.activeRoomId === roomId) {
+          state.activeRoomId = null;
+          state.activeRoomAccess = { isHost: false, canControlMusic: false, isJoined: false };
+          stopRoomPolling();
+        }
+        if (removed && state.nowPlayingRoomTitle === removed.title) {
+          stopGlobalPlayer();
+        }
+        toast('Room deleted');
+        render();
+      } else {
+        toast(res.error || 'Could not delete room');
+      }
+      return;
+    }
+
+    if (e.target.closest('#toggleRoomApprovalBtn')) {
+      const room = state.rooms.find(r => r.id === state.activeRoomId);
+      if (!room) return;
+      const nextApproval = !room.requireApproval;
+      const res = await api('/api/social.php?action=room_settings', {
+        method: 'POST',
+        body: {
+          roomId: room.id,
+          musicPermission: room.musicPermission || 'host_only',
+          moderators: room.moderators || [],
+          requireApproval: nextApproval
+        }
+      });
+      if (res.ok && res.room) {
+        const idx = state.rooms.findIndex(r => r.id === room.id);
+        if (idx >= 0) state.rooms[idx] = res.room;
+        toast(nextApproval ? 'Admin approval enabled' : 'Room is now open to join');
+        updateRoomViewInPlace();
+      } else {
+        toast(res.error || 'Could not update room approval');
+      }
+      return;
+    }
+
+    const roomDecisionBtn = e.target.closest('[data-room-decision]');
+    if (roomDecisionBtn && state.activeRoomId) {
+      const decision = roomDecisionBtn.getAttribute('data-room-decision');
+      const targetUserId = roomDecisionBtn.getAttribute('data-target-user');
+      const res = await api('/api/social.php?action=room_join_decision', {
+        method: 'POST',
+        body: { roomId: state.activeRoomId, targetUserId, decision }
+      });
+      if (res.ok && res.room) {
+        const idx = state.rooms.findIndex(r => r.id === state.activeRoomId);
+        if (idx >= 0) state.rooms[idx] = res.room;
+        toast(decision === 'approve' ? 'Member approved!' : 'Request declined');
+        updateRoomViewInPlace();
+      } else {
+        toast(res.error || 'Could not update join request');
+      }
+      return;
+    }
+
+    const kickBtn = e.target.closest('[data-kick-member]');
+    if (kickBtn && state.activeRoomId) {
+      const targetUserId = kickBtn.getAttribute('data-kick-member');
+      const res = await api('/api/social.php?action=room_manage_member', {
+        method: 'POST',
+        body: { roomId: state.activeRoomId, targetUserId, mode: 'kick' }
+      });
+      if (res.ok && res.room) {
+        const idx = state.rooms.findIndex(r => r.id === state.activeRoomId);
+        if (idx >= 0) state.rooms[idx] = res.room;
+        toast('Member removed from room');
+        updateRoomViewInPlace();
+      } else {
+        toast(res.error || 'Could not remove member');
+      }
+      return;
+    }
+
+    if (e.target.closest('#addRoomMemberBtn') && state.activeRoomId) {
+      const sel = document.getElementById('addRoomMemberSelect');
+      const targetUserId = sel ? sel.value : '';
+      if (!targetUserId) {
+        toast('Select a member to add');
+        return;
+      }
+      const res = await api('/api/social.php?action=room_manage_member', {
+        method: 'POST',
+        body: { roomId: state.activeRoomId, targetUserId, mode: 'add' }
+      });
+      if (res.ok && res.room) {
+        const idx = state.rooms.findIndex(r => r.id === state.activeRoomId);
+        if (idx >= 0) state.rooms[idx] = res.room;
+        toast('Member added to room!');
+        updateRoomViewInPlace();
+      } else {
+        toast(res.error || 'Could not add member');
+      }
       return;
     }
 
@@ -3945,8 +4611,9 @@
     }
 
     if (e.target.closest('#markReadBtn')) {
-      await api('/api/social.php?action=mark_notifications_read', { method: 'POST' });
-      await loadBootstrap();
+      state.notifications.forEach(n => { n.unread = false; });
+      render();
+      api('/api/social.php?action=mark_notifications_read', { method: 'POST' });
       return;
     }
   });
@@ -4056,19 +4723,79 @@
         body: {
           title: fd.get('title'),
           topic: fd.get('topic'),
+          requireApproval: fd.get('requireApproval') === '1',
+          durationMinutes: Number(fd.get('durationMinutes') || 0),
           musicPermission: fd.get('musicPermission') || 'host_only'
         }
       });
-      if (res.ok) {
+      if (res.ok && res.room) {
         state.modal = null;
+        state.rooms.unshift(res.room);
         state.activeRoomId = res.room.id;
         state.route = 'rooms';
         stopDmPolling();
-        await loadBootstrap();
+        render();
         await syncRoomState(state.activeRoomId, true);
         startRoomPolling();
       } else {
         toast(res.error || 'Could not create room');
+      }
+      return;
+    }
+
+    if (e.target.id === 'createCircleForm') {
+      const fd = new FormData(e.target);
+      const res = await api('/api/social.php?action=create_circle', {
+        method: 'POST',
+        body: {
+          name: fd.get('name'),
+          icon: fd.get('icon') || '✨',
+          description: fd.get('description') || ''
+        }
+      });
+      if (res.ok && res.circle) {
+        state.modal = null;
+        state.circles.push(res.circle);
+        state.activeCircleId = res.circle.id;
+        state.route = 'circles';
+        toast('Circle created!');
+        render();
+      } else {
+        toast(res.error || 'Could not create circle');
+      }
+      return;
+    }
+
+    if (e.target.id === 'manageAccountForm') {
+      const fd = new FormData(e.target);
+      const mode = String(fd.get('mode') || 'deactivate');
+      const password = String(fd.get('password') || '');
+      state.accountActionError = '';
+      const endpoint = mode === 'delete' ? '/api/auth.php?action=delete_account' : '/api/auth.php?action=deactivate_account';
+      const res = await api(endpoint, {
+        method: 'POST',
+        body: { password }
+      });
+      if (res.ok) {
+        stopAllPollers();
+        stopGlobalPlayer();
+        state.modal = null;
+        state.user = null;
+        state.posts = [];
+        state.savedPosts = [];
+        state.dmThreads = [];
+        state.dmMessages = [];
+        state.activePeerId = null;
+        state.activeRoomId = null;
+        state.loggedOut = true;
+        state.authTab = 'login';
+        state.authSuccess = mode === 'delete'
+          ? 'Your account has been permanently deleted.'
+          : 'Account deactivated. Sign in anytime to reactivate it.';
+        render();
+      } else {
+        state.accountActionError = res.error || 'Action failed';
+        renderModal();
       }
       return;
     }
@@ -4081,8 +4808,9 @@
       });
       if (res.ok) {
         state.modal = null;
+        if (res.story) state.stories.unshift(res.story);
         toast('Story shared!');
-        await loadBootstrap();
+        render();
       } else {
         toast(res.error || 'Could not share story');
       }
@@ -4254,7 +4982,7 @@
       if (res.ok) {
         state.user = res.user;
         toast('Profile settings saved!');
-        await loadBootstrap();
+        render();
       } else {
         toast(res.error || 'Could not update profile');
       }
@@ -4298,12 +5026,33 @@
     }
   });
 
-  document.addEventListener('change', (e) => {
+  document.addEventListener('change', async (e) => {
     if (e.target && e.target.id === 'postImageFile') {
       const file = e.target.files && e.target.files[0];
       const wrap = document.getElementById('selectedPhotoWrap');
       if (wrap) {
         wrap.innerHTML = file ? `<div class="selected-photo-chip">📷 ${esc(file.name)} ready to upload</div>` : '';
+      }
+    } else if (e.target && e.target.id === 'roomDurationSelect' && state.activeRoomId) {
+      const room = state.rooms.find(r => r.id === state.activeRoomId);
+      if (!room) return;
+      const dur = Number(e.target.value || 0);
+      const res = await api('/api/social.php?action=room_settings', {
+        method: 'POST',
+        body: {
+          roomId: room.id,
+          musicPermission: room.musicPermission || 'host_only',
+          moderators: room.moderators || [],
+          durationMinutes: dur
+        }
+      });
+      if (res.ok && res.room) {
+        const idx = state.rooms.findIndex(r => r.id === room.id);
+        if (idx >= 0) state.rooms[idx] = res.room;
+        toast(dur > 0 ? `Room timer set to ${dur} min` : 'Room timer removed');
+        updateRoomViewInPlace();
+      } else {
+        toast(res.error || 'Could not update room timer');
       }
     }
   });

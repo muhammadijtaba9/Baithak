@@ -23,10 +23,13 @@ if ($action === 'bootstrap') {
     }
     $user = resolveCurrentUser($db);
     $uid = $user['id'];
-    $privacyIndex = buildUserPrivacyIndex($db);
+    purgeExpiredRooms($db);
+
+    $rawUsers = iterator_to_array($db->users->find());
+    $privacyIndex = buildUserPrivacyIndex($db, $rawUsers);
 
     $stories = [];
-    foreach ($db->stories->find([], ['sort' => ['createdAt' => -1]]) as $d) {
+    foreach ($db->stories->find([], ['sort' => ['createdAt' => -1], 'limit' => 50]) as $d) {
         $s = normalizeDoc($d);
         if (!canViewAuthorId((string)($s['userId'] ?? ''), $uid, $privacyIndex)) {
             continue;
@@ -35,7 +38,10 @@ if ($action === 'bootstrap') {
         $stories[] = $s;
     }
 
-    $rooms = array_map('formatRoomDoc', iterator_to_array($db->rooms->find([], ['sort' => ['createdAt' => -1]])));
+    $rooms = array_map(
+        fn($d) => formatRoomDocForViewer($d, $uid),
+        iterator_to_array($db->rooms->find([], ['sort' => ['createdAt' => -1], 'limit' => 40]))
+    );
 
     $circles = array_map(function ($d) {
         $a = normalizeDoc($d);
@@ -43,12 +49,17 @@ if ($action === 'bootstrap') {
         return $a;
     }, iterator_to_array($db->circles->find()));
 
-    // Public-safe projection for other users (never exposes private email or role)
-    $users = array_map(fn($u) => sanitizePublicUser($u, $uid), iterator_to_array($db->users->find()));
+    // Public-safe projection for active users (never exposes private email, role, or deactivated accounts)
+    $users = [];
+    foreach ($rawUsers as $u) {
+        $pu = sanitizePublicUser($u, $uid);
+        if (!$pu || (!empty($pu['deactivated']) && $pu['id'] !== $uid)) continue;
+        $users[] = $pu;
+    }
 
     $notifications = array_map(
         fn($n) => normalizeDoc($n),
-        iterator_to_array($db->notifications->find(['userId' => $uid], ['sort' => ['_id' => -1]]))
+        iterator_to_array($db->notifications->find(['userId' => $uid], ['sort' => ['_id' => -1], 'limit' => 60]))
     );
 
     $spotifySess = $_SESSION['spotify_oauth'] ?? null;
@@ -110,8 +121,10 @@ if ($action === 'search') {
             ['handle' => $cleanRegex],
             ['bio' => $regex]
         ]
-    ], ['limit' => 20]) as $uDoc) {
-        $matchedUsers[] = sanitizePublicUser($uDoc, $uid);
+    ], ['limit' => 25]) as $uDoc) {
+        $pu = sanitizePublicUser($uDoc, $uid);
+        if (!$pu || !empty($pu['deactivated'])) continue;
+        $matchedUsers[] = $pu;
     }
 
     $matchedPosts = [];
@@ -162,6 +175,9 @@ if ($action === 'user_profile') {
         jsonOut(['ok' => false, 'error' => 'User not found'], 404);
     }
     $publicUser = sanitizePublicUser($target, $uid);
+    if (!empty($publicUser['deactivated']) && $publicUser['id'] !== $uid) {
+        jsonOut(['ok' => false, 'error' => 'This account is currently deactivated.'], 404);
+    }
     $actualId = $publicUser['id'];
     $rawFollowers = array_values((array)($target['followers'] ?? []));
     $isFollowing = ($actualId !== $uid && in_array($uid, $rawFollowers, true));
@@ -371,6 +387,7 @@ if ($action === 'create_story') {
 if ($action === 'create_room') {
     requirePost();
     requireCsrf();
+    purgeExpiredRooms($db);
 
     $title = trim((string)($body['title'] ?? ''));
     $topic = trim((string)($body['topic'] ?? ''));
@@ -387,7 +404,11 @@ if ($action === 'create_room') {
     if (!in_array($perm, ['host_only', 'moderators', 'everyone'], true)) {
         $perm = 'host_only';
     }
+    $requireApproval = array_key_exists('requireApproval', $body) ? (bool)$body['requireApproval'] : true;
+    $durationMinutes = max(0, min(1440, (int)($body['durationMinutes'] ?? 0)));
     $nowMs = (int)round(microtime(true) * 1000);
+    $expiresAtMs = $durationMinutes > 0 ? ($nowMs + ($durationMinutes * 60000)) : null;
+
     $doc = [
         '_id' => uid('r'),
         'title' => mb_substr($title, 0, 120),
@@ -396,9 +417,13 @@ if ($action === 'create_room') {
         'hostId' => $uid,
         'hostName' => $user['name'] ?? 'Host',
         'live' => true,
+        'requireApproval' => $requireApproval,
+        'durationMinutes' => $durationMinutes > 0 ? $durationMinutes : null,
+        'expiresAtMs' => $expiresAtMs,
         'musicPermission' => $perm,
         'moderators' => [$uid],
         'participants' => [$uid],
+        'joinRequests' => [],
         'nowPlaying' => $track,
         'playback' => $track ? [
             'isPlaying' => true,
@@ -413,13 +438,31 @@ if ($action === 'create_room') {
         'createdAt' => new MongoDB\BSON\UTCDateTime()
     ];
     $db->rooms->insertOne($doc);
-    jsonOut(['ok' => true, 'room' => normalizeDoc($doc)], 201);
+    jsonOut(['ok' => true, 'room' => formatRoomDocForViewer($doc, $uid)], 201);
+}
+
+function purgeExpiredRooms(object $db): void {
+    $nowMs = (int)round(microtime(true) * 1000);
+    foreach ($db->rooms->find([]) as $rDoc) {
+        $r = normalizeDoc($rDoc);
+        $exp = isset($r['expiresAtMs']) ? (int)$r['expiresAtMs'] : 0;
+        if ($exp > 0 && $nowMs >= $exp) {
+            $rId = (string)($r['id'] ?? $r['_id'] ?? '');
+            if ($rId !== '') {
+                $db->rooms->deleteOne(['_id' => $rId]);
+            }
+        }
+    }
 }
 
 function formatRoomDoc(array|object $d): array {
     $room = normalizeDoc($d);
     $room['participants'] = array_values((array)($room['participants'] ?? []));
     $room['moderators'] = array_values((array)($room['moderators'] ?? []));
+    $room['joinRequests'] = array_values((array)($room['joinRequests'] ?? []));
+    $room['requireApproval'] = !empty($room['requireApproval']);
+    $room['durationMinutes'] = isset($room['durationMinutes']) && (int)$room['durationMinutes'] > 0 ? (int)$room['durationMinutes'] : null;
+    $room['expiresAtMs'] = isset($room['expiresAtMs']) && (int)$room['expiresAtMs'] > 0 ? (int)$room['expiresAtMs'] : null;
     $room['musicPermission'] = (string)($room['musicPermission'] ?? 'everyone');
     $room['messages'] = array_values((array)($room['messages'] ?? []));
     $room['nowPlaying'] = normalizeTrack($room['nowPlaying'] ?? null);
@@ -427,6 +470,20 @@ function formatRoomDoc(array|object $d): array {
         $room['playback']['track'] = normalizeTrack($room['playback']['track'] ?? null);
     } else {
         $room['playback'] = null;
+    }
+    return $room;
+}
+
+function formatRoomDocForViewer(array|object $d, string $uid): array {
+    $room = formatRoomDoc($d);
+    $isHost = ((string)($room['hostId'] ?? '') === $uid);
+    $isJoined = in_array($uid, $room['participants'], true);
+    if (!$isHost && !$isJoined) {
+        // Users who left or are not yet approved must not see room chat or playback
+        $room['messages'] = [];
+        $room['nowPlaying'] = null;
+        $room['playback'] = null;
+        $room['joinRequests'] = in_array($uid, $room['joinRequests'], true) ? [$uid] : [];
     }
     return $room;
 }
@@ -443,64 +500,203 @@ function canUserControlRoomMusic(array $room, string $uid): bool {
 }
 
 function roomResponsePayload(array $room, string $uid): array {
+    $reqs = array_values((array)($room['joinRequests'] ?? []));
     return [
         'ok' => true,
         'room' => $room,
         'serverTimeMs' => (int)round(microtime(true) * 1000),
         'isHost' => ((string)($room['hostId'] ?? '') === $uid),
         'isJoined' => in_array($uid, $room['participants'] ?? [], true),
+        'hasPendingRequest' => in_array($uid, $reqs, true),
         'canControlMusic' => canUserControlRoomMusic($room, $uid)
     ];
 }
 
 if ($action === 'room_state') {
+    purgeExpiredRooms($db);
     $roomId = trim((string)($_GET['roomId'] ?? ''));
     if ($roomId === '') {
         jsonOut(['ok' => false, 'error' => 'Room ID is required'], 422);
     }
     $roomDoc = $db->rooms->findOne(['_id' => $roomId]);
     if (!$roomDoc) {
-        jsonOut(['ok' => false, 'error' => 'Room not found'], 404);
+        jsonOut(['ok' => false, 'expired' => true, 'error' => 'Room has ended or expired.'], 404);
     }
-    $room = formatRoomDoc($roomDoc);
+    $room = formatRoomDocForViewer($roomDoc, $uid);
     jsonOut(roomResponsePayload($room, $uid));
 }
 
 if ($action === 'join_room') {
     requirePost();
     requireCsrf();
+    purgeExpiredRooms($db);
     $roomId = trim((string)($body['roomId'] ?? ''));
     if ($roomId === '') {
         jsonOut(['ok' => false, 'error' => 'Room ID is required'], 422);
     }
     $roomDoc = $db->rooms->findOne(['_id' => $roomId]);
     if (!$roomDoc) {
-        jsonOut(['ok' => false, 'error' => 'Room not found'], 404);
+        jsonOut(['ok' => false, 'expired' => true, 'error' => 'Room not found or session expired.'], 404);
     }
-    $db->rooms->updateOne(['_id' => $roomId], ['$addToSet' => ['participants' => $uid]]);
+    $room = formatRoomDoc($roomDoc);
+    $isHost = ((string)($room['hostId'] ?? '') === $uid);
+    $isJoined = in_array($uid, $room['participants'], true);
+
+    if ($isHost || $isJoined || empty($room['requireApproval'])) {
+        $db->rooms->updateOne(['_id' => $roomId], ['$addToSet' => ['participants' => $uid]]);
+        $db->rooms->updateOne(['_id' => $roomId], ['$pull' => ['joinRequests' => $uid]]);
+        $updated = $db->rooms->findOne(['_id' => $roomId]);
+        $payload = roomResponsePayload(formatRoomDocForViewer($updated, $uid), $uid);
+        $payload['pendingApproval'] = false;
+        jsonOut($payload);
+    }
+
+    if (in_array($uid, $room['joinRequests'], true)) {
+        $db->rooms->updateOne(['_id' => $roomId], ['$pull' => ['joinRequests' => $uid]]);
+        $updated = $db->rooms->findOne(['_id' => $roomId]);
+        $payload = roomResponsePayload(formatRoomDocForViewer($updated, $uid), $uid);
+        $payload['pendingApproval'] = false;
+        $payload['requestCancelled'] = true;
+        jsonOut($payload);
+    }
+
+    $db->rooms->updateOne(['_id' => $roomId], ['$addToSet' => ['joinRequests' => $uid]]);
+    $hostId = (string)($room['hostId'] ?? '');
+    if ($hostId !== '' && $hostId !== $uid) {
+        $db->notifications->insertOne([
+            '_id' => uid('n'),
+            'userId' => $hostId,
+            'type' => 'room_join_request',
+            'fromUserId' => $uid,
+            'roomId' => $roomId,
+            'text' => ($user['name'] ?? 'Member') . ' requested to join room "' . ($room['title'] ?? 'Baithak Room') . '"',
+            'time' => date('g:i A'),
+            'unread' => true,
+            'createdAt' => new MongoDB\BSON\UTCDateTime()
+        ]);
+    }
     $updated = $db->rooms->findOne(['_id' => $roomId]);
-    jsonOut(roomResponsePayload(formatRoomDoc($updated), $uid));
+    $payload = roomResponsePayload(formatRoomDocForViewer($updated, $uid), $uid);
+    $payload['pendingApproval'] = true;
+    jsonOut($payload);
+}
+
+if ($action === 'room_join_decision') {
+    requirePost();
+    requireCsrf();
+    purgeExpiredRooms($db);
+
+    $roomId = trim((string)($body['roomId'] ?? ''));
+    $targetId = trim((string)($body['targetUserId'] ?? ''));
+    $decision = trim((string)($body['decision'] ?? ''));
+    if ($roomId === '' || $targetId === '' || !in_array($decision, ['approve', 'decline'], true)) {
+        jsonOut(['ok' => false, 'error' => 'Valid room, user, and decision are required.'], 422);
+    }
+    $roomDoc = $db->rooms->findOne(['_id' => $roomId]);
+    if (!$roomDoc) {
+        jsonOut(['ok' => false, 'expired' => true, 'error' => 'Room not found or expired.'], 404);
+    }
+    $room = formatRoomDoc($roomDoc);
+    if ((string)($room['hostId'] ?? '') !== $uid) {
+        jsonOut(['ok' => false, 'error' => 'Only the room host can approve or decline requests.'], 403);
+    }
+
+    $db->rooms->updateOne(['_id' => $roomId], ['$pull' => ['joinRequests' => $targetId]]);
+    if ($decision === 'approve' && $db->users->findOne(['_id' => $targetId])) {
+        $db->rooms->updateOne(['_id' => $roomId], ['$addToSet' => ['participants' => $targetId]]);
+        $db->notifications->insertOne([
+            '_id' => uid('n'),
+            'userId' => $targetId,
+            'type' => 'room_approved',
+            'roomId' => $roomId,
+            'text' => ($user['name'] ?? 'Host') . ' approved your request to join "' . ($room['title'] ?? 'Baithak Room') . '"',
+            'time' => date('g:i A'),
+            'unread' => true,
+            'createdAt' => new MongoDB\BSON\UTCDateTime()
+        ]);
+    }
+    $updated = $db->rooms->findOne(['_id' => $roomId]);
+    jsonOut(roomResponsePayload(formatRoomDocForViewer($updated, $uid), $uid));
+}
+
+if ($action === 'room_manage_member') {
+    requirePost();
+    requireCsrf();
+    purgeExpiredRooms($db);
+
+    $roomId = trim((string)($body['roomId'] ?? ''));
+    $targetId = trim((string)($body['targetUserId'] ?? ''));
+    $mode = trim((string)($body['mode'] ?? ''));
+    if ($roomId === '' || $targetId === '' || !in_array($mode, ['add', 'kick'], true)) {
+        jsonOut(['ok' => false, 'error' => 'Valid room, member, and mode (add/kick) are required.'], 422);
+    }
+    $roomDoc = $db->rooms->findOne(['_id' => $roomId]);
+    if (!$roomDoc) {
+        jsonOut(['ok' => false, 'expired' => true, 'error' => 'Room not found or expired.'], 404);
+    }
+    $room = formatRoomDoc($roomDoc);
+    if ((string)($room['hostId'] ?? '') !== $uid) {
+        jsonOut(['ok' => false, 'error' => 'Only the room host can add or kick members.'], 403);
+    }
+    if ($targetId === (string)($room['hostId'] ?? '')) {
+        jsonOut(['ok' => false, 'error' => 'Host cannot be removed from their own room.'], 422);
+    }
+
+    if ($mode === 'add') {
+        if (!$db->users->findOne(['_id' => $targetId])) {
+            jsonOut(['ok' => false, 'error' => 'Member not found.'], 404);
+        }
+        $db->rooms->updateOne(['_id' => $roomId], ['$addToSet' => ['participants' => $targetId]]);
+        $db->rooms->updateOne(['_id' => $roomId], ['$pull' => ['joinRequests' => $targetId]]);
+    } else {
+        $db->rooms->updateOne(['_id' => $roomId], ['$pull' => ['participants' => $targetId]]);
+        $db->rooms->updateOne(['_id' => $roomId], ['$pull' => ['moderators' => $targetId]]);
+        $db->rooms->updateOne(['_id' => $roomId], ['$pull' => ['joinRequests' => $targetId]]);
+    }
+    $updated = $db->rooms->findOne(['_id' => $roomId]);
+    jsonOut(roomResponsePayload(formatRoomDocForViewer($updated, $uid), $uid));
+}
+
+if ($action === 'delete_room') {
+    requirePost();
+    requireCsrf();
+    $roomId = trim((string)($body['roomId'] ?? ''));
+    if ($roomId === '') {
+        jsonOut(['ok' => false, 'error' => 'Room ID is required'], 422);
+    }
+    $roomDoc = $db->rooms->findOne(['_id' => $roomId]);
+    if (!$roomDoc) {
+        jsonOut(['ok' => true, 'deletedRoomId' => $roomId]);
+    }
+    $room = formatRoomDoc($roomDoc);
+    if ((string)($room['hostId'] ?? '') !== $uid) {
+        jsonOut(['ok' => false, 'error' => 'Only the room host can delete this room.'], 403);
+    }
+    $db->rooms->deleteOne(['_id' => $roomId]);
+    jsonOut(['ok' => true, 'deletedRoomId' => $roomId]);
 }
 
 if ($action === 'leave_room') {
     requirePost();
     requireCsrf();
+    purgeExpiredRooms($db);
     $roomId = trim((string)($body['roomId'] ?? ''));
     if ($roomId === '') {
         jsonOut(['ok' => false, 'error' => 'Room ID is required'], 422);
     }
     $roomDoc = $db->rooms->findOne(['_id' => $roomId]);
     if (!$roomDoc) {
-        jsonOut(['ok' => false, 'error' => 'Room not found'], 404);
+        jsonOut(['ok' => true, 'leftRoomId' => $roomId, 'isJoined' => false, 'room' => null]);
     }
     $db->rooms->updateOne(['_id' => $roomId], ['$pull' => ['participants' => $uid]]);
     $updated = $db->rooms->findOne(['_id' => $roomId]);
-    jsonOut(roomResponsePayload(formatRoomDoc($updated), $uid));
+    jsonOut(roomResponsePayload(formatRoomDocForViewer($updated, $uid), $uid));
 }
 
 if ($action === 'room_playback') {
     requirePost();
     requireCsrf();
+    purgeExpiredRooms($db);
 
     $roomId = trim((string)($body['roomId'] ?? ''));
     if ($roomId === '') {
@@ -508,9 +704,12 @@ if ($action === 'room_playback') {
     }
     $roomDoc = $db->rooms->findOne(['_id' => $roomId]);
     if (!$roomDoc) {
-        jsonOut(['ok' => false, 'error' => 'Room not found'], 404);
+        jsonOut(['ok' => false, 'expired' => true, 'error' => 'Room not found or expired'], 404);
     }
-    $room = normalizeDoc($roomDoc);
+    $room = formatRoomDoc($roomDoc);
+    if ((string)($room['hostId'] ?? '') !== $uid && !in_array($uid, $room['participants'], true)) {
+        jsonOut(['ok' => false, 'error' => 'Join this room first to control music.'], 403);
+    }
     if (!canUserControlRoomMusic($room, $uid)) {
         jsonOut(['ok' => false, 'error' => 'Only the room admin or selected moderators can control music here.'], 403);
     }
@@ -562,6 +761,7 @@ if ($action === 'room_playback') {
 if ($action === 'room_settings') {
     requirePost();
     requireCsrf();
+    purgeExpiredRooms($db);
 
     $roomId = trim((string)($body['roomId'] ?? ''));
     if ($roomId === '') {
@@ -569,7 +769,7 @@ if ($action === 'room_settings') {
     }
     $roomDoc = $db->rooms->findOne(['_id' => $roomId]);
     if (!$roomDoc) {
-        jsonOut(['ok' => false, 'error' => 'Room not found'], 404);
+        jsonOut(['ok' => false, 'expired' => true, 'error' => 'Room not found or expired'], 404);
     }
     $room = normalizeDoc($roomDoc);
     if ((string)($room['hostId'] ?? '') !== $uid) {
@@ -591,16 +791,33 @@ if ($action === 'room_settings') {
         }
     }
 
+    $setFields = ['musicPermission' => $perm, 'moderators' => $mods];
+    if (array_key_exists('requireApproval', $body)) {
+        $setFields['requireApproval'] = (bool)$body['requireApproval'];
+    }
+    if (array_key_exists('durationMinutes', $body)) {
+        $durMin = max(0, min(1440, (int)$body['durationMinutes']));
+        $setFields['durationMinutes'] = $durMin > 0 ? $durMin : null;
+        $setFields['expiresAtMs'] = $durMin > 0 ? ((int)round(microtime(true) * 1000) + ($durMin * 60000)) : null;
+    }
+
     $db->rooms->updateOne(
         ['_id' => $roomId],
-        ['$set' => ['musicPermission' => $perm, 'moderators' => $mods]]
+        ['$set' => $setFields]
     );
-    jsonOut(['ok' => true, 'musicPermission' => $perm, 'moderators' => $mods]);
+    $updated = $db->rooms->findOne(['_id' => $roomId]);
+    jsonOut([
+        'ok' => true,
+        'musicPermission' => $perm,
+        'moderators' => $mods,
+        'room' => formatRoomDocForViewer($updated, $uid)
+    ]);
 }
 
 if ($action === 'room_message') {
     requirePost();
     requireCsrf();
+    purgeExpiredRooms($db);
 
     $roomId = trim((string)($body['roomId'] ?? ''));
     $text = trim((string)($body['text'] ?? ''));
@@ -611,9 +828,12 @@ if ($action === 'room_message') {
 
     $roomDoc = $db->rooms->findOne(['_id' => $roomId]);
     if (!$roomDoc) {
-        jsonOut(['ok' => false, 'error' => 'Room not found'], 404);
+        jsonOut(['ok' => false, 'expired' => true, 'error' => 'Room not found or expired'], 404);
     }
-    $room = normalizeDoc($roomDoc);
+    $room = formatRoomDoc($roomDoc);
+    if ((string)($room['hostId'] ?? '') !== $uid && !in_array($uid, $room['participants'], true)) {
+        jsonOut(['ok' => false, 'error' => 'Join this room first before chatting.'], 403);
+    }
 
     if ($track !== null && !canUserControlRoomMusic($room, $uid)) {
         jsonOut(['ok' => false, 'error' => 'Only the room admin or moderators can queue songs. Request tracks in chat!'], 403);
@@ -668,10 +888,45 @@ if ($action === 'toggle_circle') {
     jsonOut(['ok' => true, 'joined' => $joined]);
 }
 
+if ($action === 'create_circle') {
+    requirePost();
+    requireCsrf();
+
+    $name = trim((string)($body['name'] ?? ''));
+    $desc = trim((string)($body['description'] ?? ''));
+    $icon = trim((string)($body['icon'] ?? '✨'));
+    if ($name === '') {
+        jsonOut(['ok' => false, 'error' => 'Circle name is required.'], 422);
+    }
+    if ($icon === '') $icon = '✨';
+
+    $cleanName = mb_substr($name, 0, 60);
+    foreach ($db->circles->find([]) as $existing) {
+        $ex = normalizeDoc($existing);
+        if (mb_strtolower((string)($ex['name'] ?? '')) === mb_strtolower($cleanName)) {
+            jsonOut(['ok' => false, 'error' => 'A circle with this name already exists.'], 409);
+        }
+    }
+
+    $doc = [
+        '_id' => uid('c'),
+        'name' => $cleanName,
+        'description' => mb_substr($desc !== '' ? $desc : 'A Baithak community circle.', 0, 200),
+        'icon' => mb_substr($icon, 0, 8),
+        'creatorId' => $uid,
+        'members' => [$uid],
+        'createdAt' => new MongoDB\BSON\UTCDateTime()
+    ];
+    $db->circles->insertOne($doc);
+    $circle = normalizeDoc($doc);
+    $circle['members'] = array_values((array)($circle['members'] ?? []));
+    jsonOut(['ok' => true, 'circle' => $circle], 201);
+}
+
 function buildDmThreadsForUser(object $db, string $uid): array {
     $cursor = $db->messages->find(
         ['$or' => [['fromId' => $uid], ['toId' => $uid]]],
-        ['sort' => ['createdAt' => -1]]
+        ['sort' => ['createdAt' => -1], 'limit' => 250]
     );
     $threads = [];
     $seenPeers = [];

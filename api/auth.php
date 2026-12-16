@@ -29,10 +29,24 @@ if ($action === 'login') {
         jsonOut(['ok' => false, 'error' => 'Invalid email or password.'], 401);
     }
 
+    $userArr = normalizeDoc($user);
+    $uid = (string)($userArr['id'] ?? $userArr['_id'] ?? '');
+    $reactivated = false;
+    if (!empty($userArr['deactivated'])) {
+        $db->users->updateOne(['_id' => $uid], ['$set' => ['deactivated' => false]]);
+        $user = $db->users->findOne(['_id' => $uid]);
+        $reactivated = true;
+    }
+
     session_regenerate_id(true);
-    $_SESSION['user_id'] = (string)$user['_id'];
+    $_SESSION['user_id'] = $uid;
     $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
-    jsonOut(['ok' => true, 'user' => sanitizeUser($user), 'csrfToken' => csrfToken()]);
+    jsonOut([
+        'ok' => true,
+        'reactivated' => $reactivated,
+        'user' => sanitizeUser($user),
+        'csrfToken' => csrfToken()
+    ]);
 }
 
 if ($action === 'register') {
@@ -470,11 +484,7 @@ if ($action === 'verify_email_change') {
     jsonOut(['ok' => true, 'user' => sanitizeUser($fresh)]);
 }
 
-if ($action === 'logout') {
-    requirePost();
-    if (isAuthenticated()) {
-        requireCsrf();
-    }
+function clearSessionAndCookie(): void {
     $_SESSION = [];
     if (ini_get('session.use_cookies')) {
         $params = session_get_cookie_params();
@@ -491,6 +501,60 @@ if ($action === 'logout') {
     if (session_status() === PHP_SESSION_ACTIVE) {
         session_destroy();
     }
+}
+
+if ($action === 'deactivate_account') {
+    requirePost();
+    requireCsrf();
+    $currentUser = resolveCurrentUser($db);
+    $uid = $currentUser['id'];
+    $password = (string)($body['password'] ?? '');
+    if ($password === '' || !password_verify($password, (string)($currentUser['password'] ?? ''))) {
+        jsonOut(['ok' => false, 'error' => 'Incorrect password.'], 401);
+    }
+    $db->users->updateOne(['_id' => $uid], ['$set' => ['deactivated' => true]]);
+    clearSessionAndCookie();
+    jsonOut(['ok' => true, 'deactivated' => true]);
+}
+
+if ($action === 'delete_account') {
+    requirePost();
+    requireCsrf();
+    $currentUser = resolveCurrentUser($db);
+    $uid = $currentUser['id'];
+    $password = (string)($body['password'] ?? '');
+    if ($password === '' || !password_verify($password, (string)($currentUser['password'] ?? ''))) {
+        jsonOut(['ok' => false, 'error' => 'Incorrect password.'], 401);
+    }
+
+    $db->posts->deleteMany(['authorId' => $uid]);
+    $db->stories->deleteMany(['userId' => $uid]);
+    $db->notifications->deleteMany(['userId' => $uid]);
+    $db->notifications->deleteMany(['fromUserId' => $uid]);
+    $db->rooms->deleteMany(['hostId' => $uid]);
+    $db->messages->deleteMany(['fromId' => $uid]);
+    $db->messages->deleteMany(['toId' => $uid]);
+    $db->pending_email_changes->deleteMany(['userId' => $uid]);
+
+    $db->users->updateMany([], ['$pull' => ['followers' => $uid]]);
+    $db->users->updateMany([], ['$pull' => ['following' => $uid]]);
+    $db->users->updateMany([], ['$pull' => ['followRequests' => $uid]]);
+    $db->circles->updateMany([], ['$pull' => ['members' => $uid]]);
+    $db->rooms->updateMany([], ['$pull' => ['participants' => $uid]]);
+    $db->rooms->updateMany([], ['$pull' => ['moderators' => $uid]]);
+    $db->rooms->updateMany([], ['$pull' => ['joinRequests' => $uid]]);
+
+    $db->users->deleteOne(['_id' => $uid]);
+    clearSessionAndCookie();
+    jsonOut(['ok' => true, 'deleted' => true]);
+}
+
+if ($action === 'logout') {
+    requirePost();
+    if (isAuthenticated()) {
+        requireCsrf();
+    }
+    clearSessionAndCookie();
     jsonOut(['ok' => true, 'loggedOut' => true]);
 }
 

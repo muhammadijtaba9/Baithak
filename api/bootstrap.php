@@ -265,6 +265,7 @@ function sanitizePublicUser(array|object|null $u, string $viewerId = ''): ?array
         'avatar' => (string)($arr['avatar'] ?? ''),
         'verified' => (bool)($arr['verified'] ?? false),
         'isPrivate' => $isPrivate,
+        'deactivated' => !empty($arr['deactivated']),
         'followersCount' => count($followers),
         'followingCount' => count($following),
         'followers' => $canView ? $followers : [],
@@ -275,14 +276,16 @@ function sanitizePublicUser(array|object|null $u, string $viewerId = ''): ?array
     ];
 }
 
-function buildUserPrivacyIndex(object $db): array {
+function buildUserPrivacyIndex(object $db, ?array $preloadedUsers = null): array {
     $index = [];
-    foreach ($db->users->find([]) as $u) {
+    $rows = $preloadedUsers ?? $db->users->find([]);
+    foreach ($rows as $u) {
         $arr = normalizeDoc($u);
         $id = (string)($arr['id'] ?? $arr['_id'] ?? '');
         if ($id === '') continue;
         $index[$id] = [
             'isPrivate' => !empty($arr['isPrivate']),
+            'deactivated' => !empty($arr['deactivated']),
             'followers' => array_values((array)($arr['followers'] ?? [])),
         ];
     }
@@ -292,6 +295,7 @@ function buildUserPrivacyIndex(object $db): array {
 function canViewAuthorId(string $authorId, string $viewerId, array $privacyIndex): bool {
     if ($authorId === '' || $authorId === $viewerId) return true;
     if (!isset($privacyIndex[$authorId])) return true;
+    if (!empty($privacyIndex[$authorId]['deactivated'])) return false;
     if (empty($privacyIndex[$authorId]['isPrivate'])) return true;
     return in_array($viewerId, $privacyIndex[$authorId]['followers'], true);
 }
