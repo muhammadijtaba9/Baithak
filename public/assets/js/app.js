@@ -3924,7 +3924,14 @@
     const hasClipBadge = !isRoomTrack && t.startSec != null && t.endSec != null && Number(t.endSec) > Number(t.startSec);
     const initialDur = hasClipBadge ? formatSec(t.endSec) : formatSec(getTrackDurationSec(t));
 
-    const isInlineHidden = !!state.nowPlayingPostId && !isRoomTrack;
+    const activeRoom = isRoomTrack ? state.rooms.find(r => r.id === state.activeRoomId) : null;
+    const cu = state.user || {};
+    const isRoomAdminOrMod = !!activeRoom && (
+      activeRoom.hostId === cu.id
+      || (Array.isArray(activeRoom.moderators) && activeRoom.moderators.includes(cu.id))
+      || cu.role === 'admin'
+    );
+    const isInlineHidden = (!!state.nowPlayingPostId && !isRoomTrack) || (isRoomTrack && !isRoomAdminOrMod);
     el.innerHTML = `
       <div class="global-player ${playerMinimized ? 'minimized' : ''} ${isInlineHidden ? 'inline-hidden' : ''}">
         ${isRoomTrack
