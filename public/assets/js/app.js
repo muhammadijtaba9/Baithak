@@ -2445,7 +2445,10 @@
     const remStr = room.expiresAtMs ? formatCountdown(room.expiresAtMs) : '';
     return `
       <div>
-        <span style="color:var(--teal);font-weight:800;font-size:11px">● SYNCED PARTY • ${esc(permLabels[perm] || 'Everyone')} • ${(room.participants || []).length} joined ${room.requireApproval ? '• 🔒 Approval' : ''}</span>
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap">
+          <button type="button" class="btn btn-sm btn-outline" id="backToRoomsBtn">← Back to Rooms</button>
+          <span style="color:var(--teal);font-weight:800;font-size:11px">● SYNCED PARTY • ${esc(permLabels[perm] || 'Everyone')} • ${(room.participants || []).length} joined ${room.requireApproval ? '• 🔒 Approval' : ''}</span>
+        </div>
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:4px">
           <h2 style="margin:0;font-family:'Playfair Display',serif">${esc(room.title)}</h2>
           ${remStr ? `<span class="privacy-pill" id="roomCountdownBadge">⏱ ${esc(remStr)}</span>` : ''}
@@ -2656,6 +2659,7 @@
       <div class="content-grid single">
         <div class="welcome-row">
           <div>
+            <button type="button" class="btn btn-sm btn-outline" data-route="home" style="margin-bottom:8px">← Back</button>
             <h1>${esc(t('baithak_rooms', 'Baithak Rooms'))}</h1>
             <p class="welcome-copy">Join a live listening room to see its chat and synced music.</p>
           </div>
@@ -3868,6 +3872,7 @@
       document.body.appendChild(el);
     }
     if (!state.nowPlaying) {
+      document.body.classList.remove('has-visible-player');
       if (currentPlayerTrackKey !== '') {
         destroyYtPlayer();
         stopProgressTicker();
@@ -3932,6 +3937,7 @@
       || cu.role === 'admin'
     );
     const isInlineHidden = (!!state.nowPlayingPostId && !isRoomTrack) || (isRoomTrack && !isRoomAdminOrMod);
+    document.body.classList.toggle('has-visible-player', !isInlineHidden);
     el.innerHTML = `
       <div class="global-player ${playerMinimized ? 'minimized' : ''} ${isInlineHidden ? 'inline-hidden' : ''}">
         ${isRoomTrack
@@ -4720,6 +4726,13 @@
 
     if (e.target.closest('#backToCirclesBtn')) {
       state.activeCircleId = null;
+      render();
+      return;
+    }
+
+    if (e.target.closest('#backToRoomsBtn')) {
+      state.activeRoomId = null;
+      stopRoomPolling();
       render();
       return;
     }
