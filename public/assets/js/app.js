@@ -27,6 +27,8 @@
     savedPosts: [],
     savedLoading: false,
     deletingRoomId: null,
+    deletingPostId: null,
+    deletingStoryId: null,
     accountActionError: '',
     activePeerId: null,
     dmThreads: [],
@@ -3406,6 +3408,38 @@
           </div>
         </div>
       `;
+    } else if (state.modal === 'confirm_delete_post') {
+      wrap.innerHTML = `
+        <div class="modal-backdrop" id="closeModalBackdrop">
+          <div class="modal" style="width:min(400px,100%)">
+            <div class="modal-head">
+              <h2>Delete this post?</h2>
+              <button type="button" class="icon-btn" id="closeModalBtn" title="Close">✕</button>
+            </div>
+            <p style="margin:0 0 18px;font-size:13.5px;color:var(--muted)">This post and all its comments will be permanently removed.</p>
+            <div style="display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap">
+              <button type="button" class="btn btn-sm btn-outline" id="cancelDeletePostBtn">Cancel</button>
+              <button type="button" class="btn btn-sm btn-danger-outline" id="confirmDeletePostBtn">Delete Post</button>
+            </div>
+          </div>
+        </div>
+      `;
+    } else if (state.modal === 'confirm_delete_story') {
+      wrap.innerHTML = `
+        <div class="modal-backdrop" id="closeModalBackdrop">
+          <div class="modal" style="width:min(400px,100%)">
+            <div class="modal-head">
+              <h2>Delete this story?</h2>
+              <button type="button" class="icon-btn" id="closeModalBtn" title="Close">✕</button>
+            </div>
+            <p style="margin:0 0 18px;font-size:13.5px;color:var(--muted)">This story and its replies will be permanently removed.</p>
+            <div style="display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap">
+              <button type="button" class="btn btn-sm btn-outline" id="cancelDeleteStoryBtn">Cancel</button>
+              <button type="button" class="btn btn-sm btn-danger-outline" id="confirmDeleteStoryBtn">Delete Story</button>
+            </div>
+          </div>
+        </div>
+      `;
     } else if (state.modal === 'manage_account') {
       wrap.innerHTML = `
         <div class="modal-backdrop" id="closeModalBackdrop">
@@ -4763,18 +4797,49 @@
 
     const delStoryBtn = e.target.closest('#deleteStoryBtn');
     if (delStoryBtn) {
-      const storyId = delStoryBtn.getAttribute('data-story-id');
-      const res = await api('/api/social.php?action=delete_story', {
-        method: 'POST',
-        body: { storyId }
-      });
-      if (res.ok) {
-        state.stories = state.stories.filter(x => x.id !== storyId);
-        state.modal = null;
-        toast('Story deleted');
-        render();
+      state.deletingStoryId = delStoryBtn.getAttribute('data-story-id');
+      state.modal = 'confirm_delete_story';
+      renderModal();
+      return;
+    }
+
+    if (e.target.closest('#cancelDeleteStoryBtn')) {
+      state.deletingStoryId = null;
+      if (state.viewingStoryId) {
+        state.modal = 'view_story';
+        renderModal();
       } else {
-        toast(res.error || 'Could not delete story');
+        closeActiveModal();
+      }
+      return;
+    }
+
+    if (e.target.closest('#confirmDeleteStoryBtn') && state.deletingStoryId) {
+      const btn = e.target.closest('#confirmDeleteStoryBtn');
+      const storyId = state.deletingStoryId;
+      const lockKey = `delete_story:${storyId}`;
+      if (inFlightActions.has(lockKey)) return;
+      inFlightActions.add(lockKey);
+      btn.disabled = true;
+      try {
+        const res = await api('/api/social.php?action=delete_story', {
+          method: 'POST',
+          body: { storyId }
+        });
+        state.deletingStoryId = null;
+        if (res.ok) {
+          state.stories = state.stories.filter(x => x.id !== storyId);
+          state.modal = null;
+          lastFeedSig = buildFeedSig(state.posts, state.stories, state.notifications);
+          toast('Story deleted');
+          render();
+        } else {
+          state.modal = null;
+          toast(res.error || 'Could not delete story');
+          renderModal();
+        }
+      } finally {
+        inFlightActions.delete(lockKey);
       }
       return;
     }
@@ -5146,26 +5211,43 @@
 
     const deleteBtn = e.target.closest('[data-delete-post]');
     if (deleteBtn) {
-      const postId = deleteBtn.getAttribute('data-delete-post');
+      state.deletingPostId = deleteBtn.getAttribute('data-delete-post');
+      state.modal = 'confirm_delete_post';
+      renderModal();
+      return;
+    }
+
+    if (e.target.closest('#cancelDeletePostBtn')) {
+      state.deletingPostId = null;
+      closeActiveModal();
+      return;
+    }
+
+    if (e.target.closest('#confirmDeletePostBtn') && state.deletingPostId) {
+      const btn = e.target.closest('#confirmDeletePostBtn');
+      const postId = state.deletingPostId;
       const lockKey = `delete:${postId}`;
       if (inFlightActions.has(lockKey)) return;
       inFlightActions.add(lockKey);
-      deleteBtn.disabled = true;
+      btn.disabled = true;
       try {
         const res = await api('/api/posts.php?action=delete', { method: 'POST', body: { postId } });
+        state.deletingPostId = null;
+        state.modal = null;
         if (res.ok) {
           toast('Post deleted');
           state.posts = state.posts.filter(p => p.id !== postId);
           state.savedPosts = state.savedPosts.filter(p => p.id !== postId);
           state.viewingProfilePosts = state.viewingProfilePosts.filter(p => p.id !== postId);
           state.searchResults.posts = state.searchResults.posts.filter(p => p.id !== postId);
+          lastFeedSig = buildFeedSig(state.posts, state.stories, state.notifications);
           render();
         } else {
           toast(res.error || 'Could not delete post');
+          renderModal();
         }
       } finally {
         inFlightActions.delete(lockKey);
-        deleteBtn.disabled = false;
       }
       return;
     }
