@@ -390,8 +390,22 @@ img{max-width:100%;}
 .post-tags{display:flex; gap:7px; flex-wrap:wrap; margin-bottom:12px;}
 .post-tags span{color:var(--saffron-ink); background:var(--saffron-soft); padding:3px 9px; border-radius:8px; font-size:11.5px; font-weight:700; cursor:pointer;}
 .post-tags span:hover{background:var(--saffron); color:#111A1B;}
+.post-media-stage{position:relative; width:100%; margin-bottom:12px;}
+.post-media-stage .post-images{margin-bottom:0;}
 .post-images{display:flex; flex-direction:column; gap:8px; align-items:center; border-radius:14px; overflow:hidden; margin-bottom:12px;}
 .post-images img{max-width:100%; width:auto; height:auto; max-height:580px; border-radius:14px; display:block;}
+.post-audio-mute-btn{
+  position:absolute; right:12px; bottom:12px; z-index:3;
+  width:34px; height:34px; border-radius:50%;
+  background:rgba(17,26,27,.74); color:#fff;
+  backdrop-filter:blur(8px);
+  display:grid; place-items:center;
+  border:1px solid rgba(255,255,255,.18);
+  box-shadow:0 4px 12px rgba(0,0,0,.25);
+  transition:transform .12s ease, background .15s ease;
+}
+.post-audio-mute-btn:hover{background:rgba(14,138,140,.92); transform:scale(1.06);}
+.post-audio-mute-btn svg{width:16px; height:16px;}
 
 /* Spotify Track Widget on Posts & Search */
 .spotify-track-card{
@@ -510,6 +524,9 @@ html.modal-open,body.modal-open{overflow:hidden !important; overscroll-behavior:
 .global-player strong{display:block; font-size:12.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
 .global-player span{display:block; font-size:11px; color:#98A9AA; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
 .global-player iframe{width:100%; height:80px; border:0; border-radius:12px; display:block; background:#111A1B;}
+.global-player.inline-hidden{
+  width:1px; height:1px; opacity:0; pointer-events:none; overflow:hidden; padding:0; border:0; box-shadow:none;
+}
 .global-player.minimized .player-progress-wrap,
 .global-player.minimized .yt-embed-shell,
 .global-player.minimized iframe,

@@ -38,6 +38,8 @@
     theme: localStorage.getItem('baithak_theme') || 'light',
     nowPlaying: null,
     nowPlayingRoomTitle: '',
+    nowPlayingPostId: null,
+    postAudioMuted: false,
     isPlaying: false,
     autoplayBlocked: false,
     loopAudio: true,
@@ -108,6 +110,7 @@
   let progressTickTimer = null;
   let clipBoundaryCooldownUntil = 0;
   let playerMinimized = false;
+  let postMusicObserver = null;
   let isSubmittingAction = false;
 
   const spotifyCache = new Map();
@@ -630,6 +633,12 @@
                 ev.target.pauseVideo();
                 state.isPlaying = false;
               }
+              if (state.nowPlayingPostId && !state.nowPlayingRoomTitle) {
+                if (state.postAudioMuted) ev.target.mute();
+                else ev.target.unMute();
+              } else {
+                ev.target.unMute();
+              }
             } catch (_) {}
             updateGlobalPlayerButtons();
             startProgressTicker();
@@ -691,6 +700,7 @@
       audio.src = target.previewUrl;
     }
     audio.loop = state.loopAudio && !isRoom && target.endSec == null;
+    audio.muted = !isRoom && !!state.nowPlayingPostId && !!state.postAudioMuted;
     if (Math.abs((audio.currentTime || 0) - seekSec) > 1.8) {
       try { audio.currentTime = seekSec; } catch (_) {}
     }
@@ -700,10 +710,28 @@
         state.isPlaying = true;
         state.autoplayBlocked = false;
         updateGlobalPlayerButtons();
+        updatePostMuteButtons();
       }).catch(() => {
+        if (!isRoom && state.nowPlayingPostId && !audio.muted) {
+          audio.muted = true;
+          state.postAudioMuted = true;
+          audio.play().then(() => {
+            state.isPlaying = true;
+            state.autoplayBlocked = false;
+            updateGlobalPlayerButtons();
+            updatePostMuteButtons();
+          }).catch(() => {
+            state.isPlaying = false;
+            state.autoplayBlocked = true;
+            updateGlobalPlayerButtons();
+            updatePostMuteButtons();
+          });
+          return;
+        }
         state.isPlaying = false;
         state.autoplayBlocked = true;
         updateGlobalPlayerButtons();
+        updatePostMuteButtons();
       });
     } else {
       audio.pause();
@@ -957,6 +985,7 @@
     let target = { ...track };
     const roomTitle = opts.roomTitle || '';
     const isRoom = !!roomTitle;
+    const inlinePostId = isRoom ? null : (opts.inlinePostId || null);
     if (isRoom) {
       target.startSec = null;
       target.endSec = null;
@@ -980,6 +1009,7 @@
       }
       state.nowPlaying = { ...target, source: 'spotify' };
       state.nowPlayingRoomTitle = roomTitle;
+      state.nowPlayingPostId = inlinePostId;
       state.autoplayBlocked = false;
       activeEngine = 'spotify_sdk';
       sdkLastPosMs = Math.round(seekSec * 1000);
@@ -988,11 +1018,13 @@
       renderGlobalPlayer(true);
 
       const sdkOk = await playViaSpotifySdk('spotify:track:' + trackId, seekSec * 1000, shouldPlay);
-      if (sdkOk) return;
+      if (sdkOk) {
+        applyAudioMuteState();
+        return;
+      }
 
-      // If the track explicitly selected Spotify and SDK device couldn't play,
-      // show the real diagnostic and keep Spotify Embed instead of switching to YouTube
-      if (target.source === 'spotify') {
+      // If inline post playback is active, fall through to resolve playable audio/YouTube stream instead of opening a pop-up embed
+      if (!inlinePostId && target.source === 'spotify') {
         activeEngine = '';
         state.isPlaying = shouldPlay;
         renderGlobalPlayer(true);
@@ -1003,8 +1035,9 @@
       }
     }
 
-    // For a feed post explicitly shared via Spotify when viewer has no Premium SDK, show Spotify Embed directly
-    if (!isRoom && prefSource === 'spotify' && trackId && !state.spotifyAuth.isPremium) {
+    // For a feed post explicitly shared via Spotify when viewer has no Premium SDK,
+    // only use Spotify Embed pop-up if NOT playing inline behind a post
+    if (!isRoom && !inlinePostId && prefSource === 'spotify' && trackId && !state.spotifyAuth.isPremium) {
       destroyYtPlayer();
       if (audio) {
         audio.pause();
@@ -1013,6 +1046,7 @@
       }
       state.nowPlaying = { ...target, source: 'spotify' };
       state.nowPlayingRoomTitle = '';
+      state.nowPlayingPostId = null;
       activeEngine = '';
       state.isPlaying = shouldPlay;
       renderGlobalPlayer(true);
@@ -1031,6 +1065,7 @@
 
     state.nowPlaying = target;
     state.nowPlayingRoomTitle = roomTitle;
+    state.nowPlayingPostId = inlinePostId;
     state.autoplayBlocked = false;
     ytCandidateIndex = 0;
 
@@ -1048,6 +1083,7 @@
       activeEngine = 'youtube';
       renderGlobalPlayer(true);
       mountOrUpdateYtPlayer(target.youtubeId, seekSec, shouldPlay);
+      applyAudioMuteState();
       return;
     }
 
@@ -1056,13 +1092,15 @@
       activeEngine = 'audio';
       renderGlobalPlayer(true);
       playAudioElement(target, { roomTitle, seekSec, shouldPlay });
+      applyAudioMuteState();
       return;
     }
 
     activeEngine = '';
     state.isPlaying = !!trackId && shouldPlay;
     renderGlobalPlayer(true);
-    if (!trackId) {
+    updatePostMuteButtons();
+    if (!trackId && !inlinePostId) {
       toast('Audio stream unavailable for this track.');
     }
   }
@@ -1240,6 +1278,83 @@
     });
   }
 
+  function speakerIconSvg(muted) {
+    return muted
+      ? `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>`
+      : `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`;
+  }
+
+  function updatePostMuteButtons() {
+    document.querySelectorAll('[data-toggle-post-mute]').forEach(btn => {
+      const pid = btn.getAttribute('data-toggle-post-mute');
+      const isActive = state.nowPlayingPostId === pid;
+      const muted = isActive ? !!state.postAudioMuted : true;
+      btn.innerHTML = speakerIconSvg(muted);
+      btn.setAttribute('aria-label', muted ? 'Unmute post music' : 'Mute post music');
+      btn.title = muted ? 'Unmute music' : 'Mute music';
+    });
+  }
+
+  function applyAudioMuteState() {
+    const muted = !!(state.nowPlayingPostId && !state.nowPlayingRoomTitle && state.postAudioMuted);
+    const audio = document.getElementById('spotifyAudioPlayer');
+    if (audio) audio.muted = muted;
+    if (ytPlayer && ytReady) {
+      try {
+        if (muted && typeof ytPlayer.mute === 'function') ytPlayer.mute();
+        else if (!muted && typeof ytPlayer.unMute === 'function') ytPlayer.unMute();
+      } catch (_) {}
+    }
+    if (spotifyPlayer && spotifySdkReady && typeof spotifyPlayer.setVolume === 'function') {
+      spotifyPlayer.setVolume(muted ? 0 : 1).catch(() => {});
+    }
+    updatePostMuteButtons();
+  }
+
+  function setupPostMusicObserver() {
+    if (postMusicObserver) {
+      postMusicObserver.disconnect();
+      postMusicObserver = null;
+    }
+    if (state.loggedOut || state.nowPlayingRoomTitle || state.modal !== null) return;
+    const cards = document.querySelectorAll('.post-card[data-has-track="1"]');
+    if (!cards.length || typeof IntersectionObserver === 'undefined') return;
+
+    const findPostById = (pid) => state.posts.find(p => p.id === pid)
+      || state.searchResults.posts.find(p => p.id === pid)
+      || state.viewingProfilePosts.find(p => p.id === pid)
+      || state.savedPosts.find(p => p.id === pid);
+
+    const visibilityMap = new Map();
+    postMusicObserver = new IntersectionObserver((entries) => {
+      if (state.nowPlayingRoomTitle || state.modal !== null || state.loggedOut) return;
+      entries.forEach(entry => {
+        const pid = entry.target.getAttribute('data-post-id');
+        if (pid) visibilityMap.set(pid, entry.isIntersecting ? entry.intersectionRatio : 0);
+      });
+      let bestPid = '';
+      let bestRatio = 0;
+      visibilityMap.forEach((ratio, pid) => {
+        if (ratio >= 0.55 && ratio > bestRatio) {
+          bestRatio = ratio;
+          bestPid = pid;
+        }
+      });
+      if (bestPid) {
+        if (state.nowPlayingPostId !== bestPid) {
+          const post = findPostById(bestPid);
+          if (post && post.track) {
+            playTrack(post.track, { inlinePostId: bestPid });
+          }
+        }
+      } else if (state.nowPlayingPostId && !state.nowPlayingRoomTitle) {
+        stopGlobalPlayer();
+      }
+    }, { threshold: [0, 0.55, 0.85] });
+
+    cards.forEach(c => postMusicObserver.observe(c));
+  }
+
   function stopGlobalPlayer() {
     const audio = document.getElementById('spotifyAudioPlayer');
     if (audio) audio.pause();
@@ -1250,9 +1365,11 @@
     stopProgressTicker();
     state.nowPlaying = null;
     state.nowPlayingRoomTitle = '';
+    state.nowPlayingPostId = null;
     state.isPlaying = false;
     state.autoplayBlocked = false;
     renderGlobalPlayer();
+    updatePostMuteButtons();
   }
 
   async function syncRoomState(roomId, autoPlayOnJoin = true) {
@@ -1819,7 +1936,7 @@
     `;
   }
 
-  function renderTrackCard(track, isRoomCard = false) {
+  function renderTrackCard(track, isRoomCard = false, postId = '') {
     if (!track) return '';
     const encoded = esc(JSON.stringify(track));
     const art = safeUrl(track.albumArt);
@@ -1831,6 +1948,8 @@
       : (hasClip
           ? `${track.artist} • ${srcLabel} • Clip ${formatSec(track.startSec)} – ${formatSec(track.endSec)}`
           : `${track.artist} • ${srcLabel}`);
+    const isInlinePost = !isRoomCard && !!postId;
+    const isMuted = state.nowPlayingPostId === postId ? !!state.postAudioMuted : true;
     return `
       <div class="spotify-track-card">
         ${art ? `<img class="art" src="${esc(art)}" alt="">` : `<div class="art-fallback">🎵</div>`}
@@ -1838,7 +1957,9 @@
           <strong>${esc(track.title)}</strong>
           <span>${esc(sub)}</span>
         </div>
-        <button type="button" class="spotify-play-btn" data-play-track='${encoded}' title="Play in Baithak">▶</button>
+        ${isInlinePost
+          ? `<button type="button" class="spotify-play-btn" data-toggle-post-mute="${esc(postId)}" title="${isMuted ? 'Unmute music' : 'Mute music'}" aria-label="${isMuted ? 'Unmute post music' : 'Mute post music'}">${speakerIconSvg(isMuted)}</button>`
+          : `<button type="button" class="spotify-play-btn" data-play-track='${encoded}' title="Play in Baithak">▶</button>`}
       </div>
     `;
   }
@@ -1848,8 +1969,10 @@
     const saved = (p.savedBy || []).includes(u.id);
     const canDelete = p.isMine || p.authorId === u.id || u.role === 'admin';
     const canViewAuthor = !p.anonymous && !!p.authorId;
+    const hasImages = Array.isArray(p.images) && p.images.length > 0;
+    const isMuted = state.nowPlayingPostId === p.id ? !!state.postAudioMuted : true;
     return `
-      <article class="post-card" data-post-id="${esc(p.id)}">
+      <article class="post-card" data-post-id="${esc(p.id)}" data-has-track="${p.track ? '1' : '0'}">
         <div class="post-header">
           ${canViewAuthor ? `
             <button type="button" class="author-link" data-view-user="${esc(p.authorId)}" title="View ${esc(p.authorName)}'s profile">
@@ -1870,8 +1993,13 @@
           </div>
         </div>
         <div class="post-copy">${esc(p.text)}</div>
-        ${(p.images && p.images.length) ? `<div class="post-images">${p.images.map(img => safeUrl(img) ? `<img src="${esc(safeUrl(img))}" alt="">` : '').join('')}</div>` : ''}
-        ${p.track ? renderTrackCard(p.track, false) : ''}
+        ${hasImages ? `
+          <div class="post-media-stage">
+            <div class="post-images">${p.images.map(img => safeUrl(img) ? `<img src="${esc(safeUrl(img))}" alt="">` : '').join('')}</div>
+            ${p.track ? `<button type="button" class="post-audio-mute-btn" data-toggle-post-mute="${esc(p.id)}" title="${isMuted ? 'Unmute music' : 'Mute music'}" aria-label="${isMuted ? 'Unmute post music' : 'Mute post music'}">${speakerIconSvg(isMuted)}</button>` : ''}
+          </div>
+        ` : ''}
+        ${p.track ? renderTrackCard(p.track, false, p.id) : ''}
         ${(p.tags && p.tags.length) ? `<div class="post-tags">${p.tags.map(t => `<span data-tag="${esc(t)}">#${esc(t)}</span>`).join('')}</div>` : ''}
         <div class="post-actions">
           <button type="button" class="${liked ? 'action-liked' : ''}" data-like-post="${esc(p.id)}" aria-label="Like">
@@ -3796,8 +3924,9 @@
     const hasClipBadge = !isRoomTrack && t.startSec != null && t.endSec != null && Number(t.endSec) > Number(t.startSec);
     const initialDur = hasClipBadge ? formatSec(t.endSec) : formatSec(getTrackDurationSec(t));
 
+    const isInlineHidden = !!state.nowPlayingPostId && !isRoomTrack;
     el.innerHTML = `
-      <div class="global-player ${playerMinimized ? 'minimized' : ''}">
+      <div class="global-player ${playerMinimized ? 'minimized' : ''} ${isInlineHidden ? 'inline-hidden' : ''}">
         ${isRoomTrack
           ? `<div class="player-sync-badge">● ${activeEngine === 'spotify_sdk' ? 'Spotify Premium SDK' : 'Full Song'} Synced in ${esc(state.nowPlayingRoomTitle)}</div>`
           : (hasClipBadge
@@ -4089,6 +4218,7 @@
 
     renderModal();
     renderGlobalPlayer();
+    setupPostMusicObserver();
   }
 
   // Fallback audio ended listener
@@ -5077,10 +5207,33 @@
       return;
     }
 
+    const toggleMuteBtn = e.target.closest('[data-toggle-post-mute]');
+    if (toggleMuteBtn) {
+      const postId = toggleMuteBtn.getAttribute('data-toggle-post-mute');
+      if (state.nowPlayingPostId !== postId) {
+        const post = state.posts.find(p => p.id === postId)
+          || state.searchResults.posts.find(p => p.id === postId)
+          || state.viewingProfilePosts.find(p => p.id === postId)
+          || state.savedPosts.find(p => p.id === postId);
+        state.postAudioMuted = false;
+        if (post && post.track) {
+          await playTrack(post.track, { inlinePostId: postId });
+        }
+      } else {
+        state.postAudioMuted = !state.postAudioMuted;
+        applyAudioMuteState();
+        if (!state.postAudioMuted && !state.isPlaying) {
+          resumeActivePlayer();
+        }
+      }
+      return;
+    }
+
     const playBtn = e.target.closest('[data-play-track]');
     if (playBtn) {
       const track = JSON.parse(playBtn.getAttribute('data-play-track'));
       const inRoomStage = !!playBtn.closest('#roomNowPlayingWrap');
+      const postCard = playBtn.closest('.post-card[data-post-id]');
       if (inRoomStage) {
         const room = state.rooms.find(r => r.id === state.activeRoomId);
         if (room && state.activeRoomAccess.canControlMusic) {
@@ -5098,6 +5251,8 @@
         } else {
           await playTrack(track, { roomTitle: room ? room.title : 'Room' });
         }
+      } else if (postCard) {
+        await playTrack(track, { inlinePostId: postCard.getAttribute('data-post-id') });
       } else {
         await playTrack(track);
       }
