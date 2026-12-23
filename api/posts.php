@@ -171,6 +171,7 @@ if ($action === 'comment') {
     requireCsrf();
     $postId = trim((string)($body['postId'] ?? ''));
     $text = trim((string)($body['text'] ?? ''));
+    $parentCommentId = trim((string)($body['parentCommentId'] ?? ''));
     if ($postId === '' || $text === '') {
         jsonOut(['ok' => false, 'error' => 'Post ID and comment text are required'], 422);
     }
@@ -181,6 +182,19 @@ if ($action === 'comment') {
     if (!canViewPostDoc($post, $uid, buildUserPrivacyIndex($db))) {
         jsonOut(['ok' => false, 'error' => 'This post belongs to a private account.'], 403);
     }
+    $resolvedParentId = '';
+    $replyToName = '';
+    if ($parentCommentId !== '') {
+        $existingComments = array_values((array)($post['comments'] ?? []));
+        foreach ($existingComments as $ec) {
+            $ecArr = normalizeDoc($ec);
+            if ((string)($ecArr['id'] ?? '') === $parentCommentId) {
+                $resolvedParentId = !empty($ecArr['parentId']) ? (string)$ecArr['parentId'] : $parentCommentId;
+                $replyToName = (string)($ecArr['userName'] ?? 'Member');
+                break;
+            }
+        }
+    }
     $comment = [
         'id' => uid('cm'),
         'userId' => $uid,
@@ -189,6 +203,10 @@ if ($action === 'comment') {
         'time' => 'Just now',
         'createdAt' => gmdate('c')
     ];
+    if ($resolvedParentId !== '') {
+        $comment['parentId'] = $resolvedParentId;
+        $comment['replyToName'] = $replyToName;
+    }
     $db->posts->updateOne(['_id' => $postId], ['$push' => ['comments' => $comment]]);
     jsonOut(['ok' => true, 'comment' => $comment]);
 }

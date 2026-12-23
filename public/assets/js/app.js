@@ -37,6 +37,7 @@
     mutedDmPeers: (() => { try { return JSON.parse(localStorage.getItem('baithak_muted_dms') || '[]') || []; } catch (_) { return []; } })(),
     dmLastSeenIds: (() => { try { return JSON.parse(localStorage.getItem('baithak_dm_seen') || '{}') || {}; } catch (_) { return {}; } })(),
     forwardingMessage: null,
+    activeMsgMenuId: null,
     lang: localStorage.getItem('baithak_lang') || 'en',
     theme: localStorage.getItem('baithak_theme') || 'light',
     nowPlaying: null,
@@ -2179,15 +2180,34 @@
           </button>
         </div>
         <div class="comment-list ${(p.comments || []).length === 0 ? 'empty' : ''}">
-          ${(p.comments || []).map(c => `
-            <div class="comment-row">
-              <div class="bubble">
-                ${c.userId ? `<button type="button" class="author-link" data-view-user="${esc(c.userId)}"><strong>${esc(c.userName)}</strong></button>` : `<strong>${esc(c.userName)}</strong>`}
-                <span style="color:var(--muted);font-size:11px">${esc(formatLocalTime(c.createdAt, c.time))}</span>
-                <p style="margin:3px 0 0">${esc(c.text)}</p>
+          ${(() => {
+            const allComments = Array.isArray(p.comments) ? p.comments : [];
+            const topLevel = allComments.filter(c => !c.parentId);
+            const repliesByParent = new Map();
+            allComments.filter(c => !!c.parentId).forEach(r => {
+              if (!repliesByParent.has(r.parentId)) repliesByParent.set(r.parentId, []);
+              repliesByParent.get(r.parentId).push(r);
+            });
+            const renderCommentRow = (c, isReply = false) => `
+              <div class="comment-row ${isReply ? 'comment-reply-row' : ''}">
+                <div class="bubble">
+                  ${c.userId ? `<button type="button" class="author-link" data-view-user="${esc(c.userId)}"><strong>${esc(c.userName)}</strong></button>` : `<strong>${esc(c.userName)}</strong>`}
+                  ${isReply && c.replyToName ? `<span style="color:var(--teal);font-size:11px;font-weight:700"> ↪ @${esc(c.replyToName)}</span>` : ''}
+                  <span style="color:var(--muted);font-size:11px"> ${esc(formatLocalTime(c.createdAt, c.time))}</span>
+                  <p style="margin:3px 0 0">${esc(c.text)}</p>
+                  <button type="button" class="comment-reply-btn" data-reply-comment="${esc(c.id)}" data-post-id="${esc(p.id)}" data-comment-author="${esc(c.userName || 'Member')}">Reply</button>
+                </div>
               </div>
-            </div>
-          `).join('')}
+            `;
+            return topLevel.map(c => {
+              const kids = repliesByParent.get(c.id) || [];
+              return renderCommentRow(c, false) + kids.map(r => renderCommentRow(r, true)).join('');
+            }).join('');
+          })()}
+          <div class="comment-replying-bar hidden" data-replying-bar="${esc(p.id)}">
+            <span></span>
+            <button type="button" class="icon-btn" style="width:22px;height:22px;font-size:12px" data-cancel-reply="${esc(p.id)}" title="Cancel reply">✕</button>
+          </div>
           <form class="comment-input-row" data-comment-form="${esc(p.id)}">
             <input type="text" placeholder="${esc(t('reply_placeholder', 'Write a thoughtful reply…'))}" required>
             <button class="btn btn-sm btn-primary" type="submit">${esc(t('send', 'Send'))}</button>
@@ -2964,6 +2984,10 @@
     }
     const myId = state.user ? state.user.id : '';
     let prevDay = '';
+    const heartSvg = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>`;
+    const forwardSvg = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 17 20 12 15 7"/><path d="M4 18v-2a4 4 0 0 1 4-4h12"/></svg>`;
+    const trashSvg = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>`;
+
     return state.dmMessages.map(m => {
       const dayLbl = formatMessageDayLabel(m.createdAt);
       const showDivider = dayLbl && dayLbl !== prevDay;
@@ -2971,19 +2995,23 @@
       const isMine = m.fromId === myId;
       const likes = Array.isArray(m.likes) ? m.likes : [];
       const isLiked = myId && likes.includes(myId);
+      const isMenuOpen = state.activeMsgMenuId === m.id;
       return `
         ${showDivider ? `<div style="align-self:center;font-size:11px;font-weight:700;color:var(--muted);background:var(--paper);border:1px solid var(--line);padding:3px 10px;border-radius:999px;margin:6px 0">${esc(dayLbl)}</div>` : ''}
-        <div class="chat-msg ${isMine ? 'mine' : ''}">
+        <div class="chat-msg ${isMine ? 'mine' : ''} ${isMenuOpen ? 'actions-open' : ''}" data-msg-id="${esc(m.id)}">
           ${m.forwarded ? `<div class="dm-forwarded-tag">↪ Forwarded</div>` : ''}
           <div>${esc(m.text)}</div>
           <div class="dm-msg-footer">
-            <span style="font-size:10px;opacity:.72">${esc(formatMessageDateTime(m.createdAt, m.time))}</span>
+            <div style="display:flex;align-items:center;gap:6px">
+              <span style="font-size:10px;opacity:.72">${esc(formatMessageDateTime(m.createdAt, m.time))}</span>
+              ${!isMenuOpen && likes.length ? `<span class="dm-like-pill">${heartSvg} ${likes.length}</span>` : ''}
+            </div>
             <div class="dm-msg-actions">
-              <button type="button" class="dm-msg-act-btn ${isLiked ? 'liked' : ''}" data-like-msg="${esc(m.id)}" title="${isLiked ? 'Unlike' : 'Like'}">
-                ${isLiked ? '♥' : '♡'}${likes.length ? ` <span>${likes.length}</span>` : ''}
+              <button type="button" class="dm-msg-act-btn ${isLiked ? 'liked' : ''}" data-like-msg="${esc(m.id)}" title="${isLiked ? 'Unlike' : 'Like'}" aria-label="${isLiked ? 'Unlike' : 'Like'}">
+                ${heartSvg}${likes.length ? ` <span>${likes.length}</span>` : ''}
               </button>
-              <button type="button" class="dm-msg-act-btn" data-forward-msg="${esc(m.id)}" title="Forward message">↪</button>
-              ${isMine ? `<button type="button" class="dm-msg-act-btn" data-unsend-msg="${esc(m.id)}" title="Unsend message">🗑</button>` : ''}
+              <button type="button" class="dm-msg-act-btn" data-forward-msg="${esc(m.id)}" title="Forward message" aria-label="Forward message">${forwardSvg}</button>
+              ${isMine ? `<button type="button" class="dm-msg-act-btn" data-unsend-msg="${esc(m.id)}" title="Unsend message" aria-label="Unsend message">${trashSvg}</button>` : ''}
             </div>
           </div>
         </div>
@@ -4676,9 +4704,55 @@
       return;
     }
 
+    if (state.activeMsgMenuId && !e.target.closest('.chat-msg.actions-open')) {
+      state.activeMsgMenuId = null;
+      document.querySelectorAll('.chat-msg.actions-open').forEach(el => el.classList.remove('actions-open'));
+      updateMessagesViewInPlace();
+    }
+
+    const replyCommentBtn = e.target.closest('[data-reply-comment]');
+    if (replyCommentBtn) {
+      const postId = replyCommentBtn.getAttribute('data-post-id');
+      const commentId = replyCommentBtn.getAttribute('data-reply-comment');
+      const author = replyCommentBtn.getAttribute('data-comment-author') || 'Member';
+      const card = replyCommentBtn.closest('.post-card');
+      const form = card ? card.querySelector(`[data-comment-form="${CSS.escape(postId)}"]`) : null;
+      const bar = card ? card.querySelector(`[data-replying-bar="${CSS.escape(postId)}"]`) : null;
+      if (form && bar) {
+        form.dataset.replyParentId = commentId;
+        form.dataset.replyAuthor = author;
+        const span = bar.querySelector('span');
+        if (span) span.textContent = `Replying to ${author}`;
+        bar.classList.remove('hidden');
+        const inp = form.querySelector('input');
+        if (inp) {
+          inp.placeholder = `Reply to ${author}…`;
+          inp.focus();
+        }
+      }
+      return;
+    }
+
+    const cancelReplyBtn = e.target.closest('[data-cancel-reply]');
+    if (cancelReplyBtn) {
+      const postId = cancelReplyBtn.getAttribute('data-cancel-reply');
+      const card = cancelReplyBtn.closest('.post-card');
+      const form = card ? card.querySelector(`[data-comment-form="${CSS.escape(postId)}"]`) : null;
+      const bar = card ? card.querySelector(`[data-replying-bar="${CSS.escape(postId)}"]`) : null;
+      if (form) {
+        delete form.dataset.replyParentId;
+        delete form.dataset.replyAuthor;
+        const inp = form.querySelector('input');
+        if (inp) inp.placeholder = t('reply_placeholder', 'Write a thoughtful reply…');
+      }
+      if (bar) bar.classList.add('hidden');
+      return;
+    }
+
     const likeMsgBtn = e.target.closest('[data-like-msg]');
     if (likeMsgBtn && state.user) {
       const messageId = likeMsgBtn.getAttribute('data-like-msg');
+      state.activeMsgMenuId = null;
       const lockKey = `like_msg:${messageId}`;
       if (inFlightActions.has(lockKey)) return;
       inFlightActions.add(lockKey);
@@ -4714,6 +4788,7 @@
     const forwardMsgBtn = e.target.closest('[data-forward-msg]');
     if (forwardMsgBtn) {
       const messageId = forwardMsgBtn.getAttribute('data-forward-msg');
+      state.activeMsgMenuId = null;
       const msg = state.dmMessages.find(m => m.id === messageId);
       if (msg) {
         state.forwardingMessage = msg;
@@ -4761,6 +4836,7 @@
     const unsendMsgBtn = e.target.closest('[data-unsend-msg]');
     if (unsendMsgBtn) {
       const messageId = unsendMsgBtn.getAttribute('data-unsend-msg');
+      state.activeMsgMenuId = null;
       const lockKey = `unsend:${messageId}`;
       if (inFlightActions.has(lockKey)) return;
       inFlightActions.add(lockKey);
@@ -6144,9 +6220,13 @@
       if (!text) return;
       commentForm.dataset.submitting = '1';
       if (submitBtn) submitBtn.disabled = true;
+      const parentCommentId = commentForm.dataset.replyParentId || '';
       let res;
       try {
-        res = await api('/api/posts.php?action=comment', { method: 'POST', body: { postId, text } });
+        res = await api('/api/posts.php?action=comment', {
+          method: 'POST',
+          body: parentCommentId ? { postId, text, parentCommentId } : { postId, text }
+        });
       } finally {
         delete commentForm.dataset.submitting;
         if (submitBtn) submitBtn.disabled = false;
@@ -6157,20 +6237,33 @@
           if (p) p.comments.push(res.comment);
         });
         input.value = '';
+        delete commentForm.dataset.replyParentId;
+        delete commentForm.dataset.replyAuthor;
+        input.placeholder = t('reply_placeholder', 'Write a thoughtful reply…');
         const list = commentForm.closest('.comment-list');
         if (list) {
+          const bar = list.querySelector(`[data-replying-bar="${CSS.escape(postId)}"]`);
+          if (bar) bar.classList.add('hidden');
           list.classList.remove('empty');
           const row = document.createElement('div');
-          row.className = 'comment-row';
+          const isReply = !!res.comment.parentId;
+          row.className = `comment-row ${isReply ? 'comment-reply-row' : ''}`;
           row.innerHTML = `
             <div class="bubble">
               ${res.comment.userId ? `<button type="button" class="author-link" data-view-user="${esc(res.comment.userId)}"><strong>${esc(res.comment.userName)}</strong></button>` : `<strong>${esc(res.comment.userName)}</strong>`}
-              <span style="color:var(--muted);font-size:11px">${esc(res.comment.time)}</span>
+              ${isReply && res.comment.replyToName ? `<span style="color:var(--teal);font-size:11px;font-weight:700"> ↪ @${esc(res.comment.replyToName)}</span>` : ''}
+              <span style="color:var(--muted);font-size:11px"> ${esc(res.comment.time)}</span>
               <p style="margin:3px 0 0">${esc(res.comment.text)}</p>
+              <button type="button" class="comment-reply-btn" data-reply-comment="${esc(res.comment.id)}" data-post-id="${esc(postId)}" data-comment-author="${esc(res.comment.userName || 'Member')}">Reply</button>
             </div>
           `;
-          list.insertBefore(row, commentForm);
-          updateSinglePostCardInPlace(postId);
+          if (isReply) {
+            render();
+          } else {
+            const insertAnchor = bar || commentForm;
+            list.insertBefore(row, insertAnchor);
+            updateSinglePostCardInPlace(postId);
+          }
         } else {
           render();
         }
@@ -6582,8 +6675,39 @@
   // Pointer drag & wheel interactions for Avatar Cropper (Facebook/WhatsApp style) and Free-Hand Post Cropper
   let activeCropDrag = null;
   let justFinishedCropDrag = false;
+  let dmLongPressTimer = null;
+  let dmLongPressStart = null;
+
+  function clearDmLongPress() {
+    if (dmLongPressTimer) {
+      clearTimeout(dmLongPressTimer);
+      dmLongPressTimer = null;
+    }
+    dmLongPressStart = null;
+  }
+
+  document.addEventListener('contextmenu', (e) => {
+    const msgEl = e.target.closest('.chat-msg[data-msg-id]');
+    if (msgEl && !e.target.closest('button')) {
+      e.preventDefault();
+      state.activeMsgMenuId = msgEl.getAttribute('data-msg-id');
+      updateMessagesViewInPlace();
+    }
+  });
 
   document.addEventListener('pointerdown', (e) => {
+    const msgEl = e.target.closest('.chat-msg[data-msg-id]');
+    if (msgEl && !e.target.closest('button') && (e.button === 0 || e.button === undefined)) {
+      clearDmLongPress();
+      const msgId = msgEl.getAttribute('data-msg-id');
+      dmLongPressStart = { x: e.clientX, y: e.clientY };
+      dmLongPressTimer = setTimeout(() => {
+        dmLongPressTimer = null;
+        dmLongPressStart = null;
+        state.activeMsgMenuId = msgId;
+        updateMessagesViewInPlace();
+      }, 420);
+    }
     const avCanvas = e.target.closest('#avatarCropCanvas');
     if (avCanvas && state.avatarCrop) {
       e.preventDefault();
@@ -6624,6 +6748,11 @@
   });
 
   document.addEventListener('pointermove', (e) => {
+    if (dmLongPressStart) {
+      if (Math.hypot(e.clientX - dmLongPressStart.x, e.clientY - dmLongPressStart.y) > 10) {
+        clearDmLongPress();
+      }
+    }
     if (!activeCropDrag) return;
     if (activeCropDrag.kind === 'avatar' && state.avatarCrop) {
       const r = activeCropDrag.rect;
@@ -6676,8 +6805,8 @@
     setTimeout(() => { justFinishedCropDrag = false; }, 140);
   }
 
-  document.addEventListener('pointerup', stopActiveCropDrag);
-  document.addEventListener('pointercancel', stopActiveCropDrag);
+  document.addEventListener('pointerup', (e) => { clearDmLongPress(); stopActiveCropDrag(e); });
+  document.addEventListener('pointercancel', (e) => { clearDmLongPress(); stopActiveCropDrag(e); });
 
   document.addEventListener('wheel', (e) => {
     const avCanvas = e.target.closest('#avatarCropCanvas');
