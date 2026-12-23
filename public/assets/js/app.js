@@ -36,6 +36,7 @@
     dmSearch: '',
     mutedDmPeers: (() => { try { return JSON.parse(localStorage.getItem('baithak_muted_dms') || '[]') || []; } catch (_) { return []; } })(),
     dmLastSeenIds: (() => { try { return JSON.parse(localStorage.getItem('baithak_dm_seen') || '{}') || {}; } catch (_) { return {}; } })(),
+    forwardingMessage: null,
     lang: localStorage.getItem('baithak_lang') || 'en',
     theme: localStorage.getItem('baithak_theme') || 'light',
     nowPlaying: null,
@@ -1780,7 +1781,7 @@
       if (lastM && lastM.id) {
         markDmThreadSeen(peerId, lastM.id);
       }
-      const newSig = peerId + '|' + state.dmMessages.map(m => m.id).join(',');
+      const newSig = peerId + '|' + state.dmMessages.map(m => `${m.id}:${(m.likes || []).length}`).join(',');
       if (opts.silent && newSig === lastDmSignature && !peerChanged) {
         return;
       }
@@ -2961,16 +2962,30 @@
     if (!state.dmMessages.length) {
       return `<div style="color:var(--muted);font-size:12.5px;text-align:center;margin:auto">No messages yet. Say salam!</div>`;
     }
+    const myId = state.user ? state.user.id : '';
     let prevDay = '';
     return state.dmMessages.map(m => {
       const dayLbl = formatMessageDayLabel(m.createdAt);
       const showDivider = dayLbl && dayLbl !== prevDay;
       if (dayLbl) prevDay = dayLbl;
+      const isMine = m.fromId === myId;
+      const likes = Array.isArray(m.likes) ? m.likes : [];
+      const isLiked = myId && likes.includes(myId);
       return `
         ${showDivider ? `<div style="align-self:center;font-size:11px;font-weight:700;color:var(--muted);background:var(--paper);border:1px solid var(--line);padding:3px 10px;border-radius:999px;margin:6px 0">${esc(dayLbl)}</div>` : ''}
-        <div class="chat-msg ${m.fromId === state.user.id ? 'mine' : ''}">
+        <div class="chat-msg ${isMine ? 'mine' : ''}">
+          ${m.forwarded ? `<div class="dm-forwarded-tag">↪ Forwarded</div>` : ''}
           <div>${esc(m.text)}</div>
-          <div style="font-size:10px;opacity:.72;margin-top:4px">${esc(formatMessageDateTime(m.createdAt, m.time))}</div>
+          <div class="dm-msg-footer">
+            <span style="font-size:10px;opacity:.72">${esc(formatMessageDateTime(m.createdAt, m.time))}</span>
+            <div class="dm-msg-actions">
+              <button type="button" class="dm-msg-act-btn ${isLiked ? 'liked' : ''}" data-like-msg="${esc(m.id)}" title="${isLiked ? 'Unlike' : 'Like'}">
+                ${isLiked ? '♥' : '♡'}${likes.length ? ` <span>${likes.length}</span>` : ''}
+              </button>
+              <button type="button" class="dm-msg-act-btn" data-forward-msg="${esc(m.id)}" title="Forward message">↪</button>
+              ${isMine ? `<button type="button" class="dm-msg-act-btn" data-unsend-msg="${esc(m.id)}" title="Unsend message">🗑</button>` : ''}
+            </div>
+          </div>
         </div>
       `;
     }).join('');
@@ -3069,7 +3084,7 @@
     const myId = state.user ? state.user.id : '';
     const peers = state.users.filter(u => u.id !== myId);
     const activePeer = state.activePeerId ? peers.find(p => p.id === state.activePeerId) || null : null;
-    lastDmSignature = (state.activePeerId || '') + '|' + state.dmMessages.map(m => m.id).join(',');
+    lastDmSignature = (state.activePeerId || '') + '|' + state.dmMessages.map(m => `${m.id}:${(m.likes || []).length}`).join(',');
 
     return `
       <div class="content-grid single">
@@ -3701,6 +3716,36 @@
               <div class="field"><label>Description</label><textarea name="description" rows="3" placeholder="What is this community circle about?" maxlength="200"></textarea></div>
               <button class="btn btn-teal" style="width:100%" type="submit">Create Circle</button>
             </form>
+          </div>
+        </div>
+      `;
+    } else if (state.modal === 'forward_message' && state.forwardingMessage) {
+      const myId = state.user ? state.user.id : '';
+      const peers = state.users.filter(x => x.id !== myId);
+      wrap.innerHTML = `
+        <div class="modal-backdrop" id="closeModalBackdrop">
+          <div class="modal" style="width:min(420px,100%)">
+            <div class="modal-head">
+              <h2>Forward Message</h2>
+              <button type="button" class="icon-btn" id="closeModalBtn" title="Close">✕</button>
+            </div>
+            <div style="padding:10px 12px;border-radius:12px;background:var(--cream);font-size:12.5px;color:var(--muted);margin-bottom:14px;border:1px solid var(--line)">
+              "${esc(state.forwardingMessage.text)}"
+            </div>
+            <div style="display:flex;flex-direction:column;gap:8px;max-height:280px;overflow-y:auto">
+              ${peers.map(p => `
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 4px;border-bottom:1px solid var(--line)">
+                  <div style="display:flex;align-items:center;gap:10px;min-width:0">
+                    ${avatarHtml(p.name, p.color, 34, resolveAvatar(p.id, p.avatar), resolveAvatarRatio(p.id, p.avatarRatio))}
+                    <div style="min-width:0">
+                      <strong style="display:block;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(p.name)}</strong>
+                      <span style="display:block;font-size:11px;color:var(--muted)">${esc(p.handle || '')}</span>
+                    </div>
+                  </div>
+                  <button type="button" class="btn btn-sm btn-teal" data-forward-to-peer="${esc(p.id)}">Send</button>
+                </div>
+              `).join('')}
+            </div>
           </div>
         </div>
       `;
@@ -4628,6 +4673,115 @@
       render();
       await Promise.all([loadDmThreads(), loadMessages(peerId)]);
       startDmPolling();
+      return;
+    }
+
+    const likeMsgBtn = e.target.closest('[data-like-msg]');
+    if (likeMsgBtn && state.user) {
+      const messageId = likeMsgBtn.getAttribute('data-like-msg');
+      const lockKey = `like_msg:${messageId}`;
+      if (inFlightActions.has(lockKey)) return;
+      inFlightActions.add(lockKey);
+      try {
+        const msg = state.dmMessages.find(m => m.id === messageId);
+        const uid = state.user.id;
+        const prevLikes = msg ? [...(msg.likes || [])] : null;
+        if (msg) {
+          const next = Array.isArray(msg.likes) ? [...msg.likes] : [];
+          const idx = next.indexOf(uid);
+          if (idx >= 0) next.splice(idx, 1);
+          else next.push(uid);
+          msg.likes = next;
+          updateMessagesViewInPlace();
+        }
+        const res = await api('/api/social.php?action=like_message', {
+          method: 'POST',
+          body: { messageId }
+        });
+        if (res.ok && msg) {
+          msg.likes = res.likes || [];
+          updateMessagesViewInPlace();
+        } else if (!res.ok && msg && prevLikes) {
+          msg.likes = prevLikes;
+          updateMessagesViewInPlace();
+        }
+      } finally {
+        inFlightActions.delete(lockKey);
+      }
+      return;
+    }
+
+    const forwardMsgBtn = e.target.closest('[data-forward-msg]');
+    if (forwardMsgBtn) {
+      const messageId = forwardMsgBtn.getAttribute('data-forward-msg');
+      const msg = state.dmMessages.find(m => m.id === messageId);
+      if (msg) {
+        state.forwardingMessage = msg;
+        state.modal = 'forward_message';
+        renderModal();
+      }
+      return;
+    }
+
+    const forwardPeerBtn = e.target.closest('[data-forward-to-peer]');
+    if (forwardPeerBtn && state.forwardingMessage) {
+      const peerId = forwardPeerBtn.getAttribute('data-forward-to-peer');
+      const messageId = state.forwardingMessage.id;
+      const lockKey = `fwd:${messageId}:${peerId}`;
+      if (inFlightActions.has(lockKey)) return;
+      inFlightActions.add(lockKey);
+      forwardPeerBtn.disabled = true;
+      forwardPeerBtn.textContent = 'Sending…';
+      try {
+        const res = await api('/api/social.php?action=forward_message', {
+          method: 'POST',
+          body: { messageId, peerId }
+        });
+        if (res.ok) {
+          if (Array.isArray(res.threads)) state.dmThreads = res.threads;
+          if (state.activePeerId === peerId && res.message) {
+            state.dmMessages.push(res.message);
+            updateMessagesViewInPlace();
+          }
+          state.forwardingMessage = null;
+          state.modal = null;
+          renderModal();
+          toast('Message forwarded!');
+        } else {
+          toast(res.error || 'Could not forward message');
+          forwardPeerBtn.disabled = false;
+          forwardPeerBtn.textContent = 'Send';
+        }
+      } finally {
+        inFlightActions.delete(lockKey);
+      }
+      return;
+    }
+
+    const unsendMsgBtn = e.target.closest('[data-unsend-msg]');
+    if (unsendMsgBtn) {
+      const messageId = unsendMsgBtn.getAttribute('data-unsend-msg');
+      const lockKey = `unsend:${messageId}`;
+      if (inFlightActions.has(lockKey)) return;
+      inFlightActions.add(lockKey);
+      unsendMsgBtn.disabled = true;
+      try {
+        const res = await api('/api/social.php?action=unsend_message', {
+          method: 'POST',
+          body: { messageId }
+        });
+        if (res.ok) {
+          state.dmMessages = state.dmMessages.filter(m => m.id !== messageId);
+          if (Array.isArray(res.threads)) state.dmThreads = res.threads;
+          toast('Message unsent');
+          updateMessagesViewInPlace();
+        } else {
+          toast(res.error || 'Could not unsend message');
+          unsendMsgBtn.disabled = false;
+        }
+      } finally {
+        inFlightActions.delete(lockKey);
+      }
       return;
     }
 

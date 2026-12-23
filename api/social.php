@@ -1246,6 +1246,107 @@ if ($action === 'send_message') {
     ], 201);
 }
 
+if ($action === 'unsend_message') {
+    requirePost();
+    requireCsrf();
+
+    $messageId = trim((string)($body['messageId'] ?? ''));
+    if ($messageId === '') {
+        jsonOut(['ok' => false, 'error' => 'Message ID required'], 422);
+    }
+    $msg = $db->messages->findOne(['_id' => $messageId]);
+    if (!$msg) {
+        jsonOut(['ok' => false, 'error' => 'Message not found'], 404);
+    }
+    $m = normalizeDoc($msg);
+    if ((string)($m['fromId'] ?? '') !== $uid) {
+        jsonOut(['ok' => false, 'error' => 'You can only unsend your own messages'], 403);
+    }
+    $db->messages->deleteOne(['_id' => $messageId]);
+    jsonOut([
+        'ok' => true,
+        'messageId' => $messageId,
+        'threads' => buildDmThreadsForUser($db, $uid)
+    ]);
+}
+
+if ($action === 'like_message') {
+    requirePost();
+    requireCsrf();
+
+    $messageId = trim((string)($body['messageId'] ?? ''));
+    if ($messageId === '') {
+        jsonOut(['ok' => false, 'error' => 'Message ID required'], 422);
+    }
+    $msg = $db->messages->findOne(['_id' => $messageId]);
+    if (!$msg) {
+        jsonOut(['ok' => false, 'error' => 'Message not found'], 404);
+    }
+    $m = normalizeDoc($msg);
+    if ((string)($m['fromId'] ?? '') !== $uid && (string)($m['toId'] ?? '') !== $uid) {
+        jsonOut(['ok' => false, 'error' => 'Forbidden'], 403);
+    }
+    $likes = array_values((array)($m['likes'] ?? []));
+    $idx = array_search($uid, $likes, true);
+    if ($idx !== false) {
+        array_splice($likes, (int)$idx, 1);
+    } else {
+        $likes[] = $uid;
+    }
+    $db->messages->updateOne(['_id' => $messageId], ['$set' => ['likes' => $likes]]);
+    jsonOut(['ok' => true, 'messageId' => $messageId, 'likes' => $likes]);
+}
+
+if ($action === 'forward_message') {
+    requirePost();
+    requireCsrf();
+
+    $messageId = trim((string)($body['messageId'] ?? ''));
+    $peerId = trim((string)($body['peerId'] ?? ''));
+    if ($messageId === '' || $peerId === '') {
+        jsonOut(['ok' => false, 'error' => 'Message and recipient required'], 422);
+    }
+    if ($peerId === $uid) {
+        jsonOut(['ok' => false, 'error' => 'Cannot forward a message to yourself'], 422);
+    }
+    $msg = $db->messages->findOne(['_id' => $messageId]);
+    if (!$msg) {
+        jsonOut(['ok' => false, 'error' => 'Message not found'], 404);
+    }
+    $m = normalizeDoc($msg);
+    if ((string)($m['fromId'] ?? '') !== $uid && (string)($m['toId'] ?? '') !== $uid) {
+        jsonOut(['ok' => false, 'error' => 'Forbidden'], 403);
+    }
+    $peer = $db->users->findOne(['_id' => $peerId]);
+    if (!$peer) {
+        jsonOut(['ok' => false, 'error' => 'Recipient user not found'], 404);
+    }
+    $text = trim((string)($m['text'] ?? ''));
+    if ($text === '') {
+        jsonOut(['ok' => false, 'error' => 'Cannot forward empty message'], 422);
+    }
+
+    $pair = [$uid, $peerId];
+    sort($pair);
+    $threadKey = implode('__', $pair);
+    $doc = [
+        '_id' => uid('m'),
+        'threadKey' => $threadKey,
+        'fromId' => $uid,
+        'toId' => $peerId,
+        'text' => mb_substr($text, 0, 2000),
+        'forwarded' => true,
+        'time' => date('g:i A'),
+        'createdAt' => new MongoDB\BSON\UTCDateTime()
+    ];
+    $db->messages->insertOne($doc);
+    jsonOut([
+        'ok' => true,
+        'message' => normalizeDoc($doc),
+        'threads' => buildDmThreadsForUser($db, $uid)
+    ], 201);
+}
+
 if ($action === 'mark_notifications_read') {
     requirePost();
     requireCsrf();
