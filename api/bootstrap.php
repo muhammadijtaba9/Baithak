@@ -28,6 +28,10 @@ set_exception_handler(function (Throwable $e): void {
 require_once dirname(__DIR__) . '/config/database.php';
 
 class MongoSessionHandler implements SessionHandlerInterface {
+    private string $lastReadId = '';
+    private string $lastReadData = '';
+    private int $lastUpdatedAt = 0;
+
     public function __construct(private object $db) {}
 
     public function open(string $path, string $name): bool { return true; }
@@ -35,22 +39,41 @@ class MongoSessionHandler implements SessionHandlerInterface {
 
     public function read(string $id): string|false {
         $doc = $this->db->sessions->findOne(['_id' => $id]);
-        if (!$doc) return '';
+        if (!$doc) {
+            $this->lastReadId = $id;
+            $this->lastReadData = '';
+            $this->lastUpdatedAt = 0;
+            return '';
+        }
         $arr = (array)$doc;
         if (isset($arr['expiresAt']) && (int)$arr['expiresAt'] < time()) {
             $this->db->sessions->deleteOne(['_id' => $id]);
+            $this->lastReadId = $id;
+            $this->lastReadData = '';
+            $this->lastUpdatedAt = 0;
             return '';
         }
-        return (string)($arr['data'] ?? '');
+        $data = (string)($arr['data'] ?? '');
+        $this->lastReadId = $id;
+        $this->lastReadData = $data;
+        $this->lastUpdatedAt = (int)($arr['updatedAt'] ?? 0);
+        return $data;
     }
 
     public function write(string $id, string $data): bool {
-        $expiresAt = time() + 604800; // 7 days
+        $now = time();
+        if ($id === $this->lastReadId && $data === $this->lastReadData && $this->lastUpdatedAt > 0 && ($now - $this->lastUpdatedAt) < 3600) {
+            return true;
+        }
+        $expiresAt = $now + 604800; // 7 days
         $this->db->sessions->updateOne(
             ['_id' => $id],
-            ['$set' => ['data' => $data, 'expiresAt' => $expiresAt, 'updatedAt' => time()]],
+            ['$set' => ['data' => $data, 'expiresAt' => $expiresAt, 'updatedAt' => $now]],
             ['upsert' => true]
         );
+        $this->lastReadId = $id;
+        $this->lastReadData = $data;
+        $this->lastUpdatedAt = $now;
         return true;
     }
 

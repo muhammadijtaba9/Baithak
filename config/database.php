@@ -69,7 +69,7 @@ class DB {
     'serverSelectionTryOnce' => false,
 ]);
                 $db = $client->selectDatabase($dbName);
-                self::seedIfEmpty($db);
+                self::ensureSeededAndIndexed($db);
                 self::$instance = $db;
                 self::$usingFallback = false;
                 return self::$instance;
@@ -95,6 +95,31 @@ class DB {
         self::$instance = $localDb;
         self::$usingFallback = true;
         return self::$instance;
+    }
+
+    private static function ensureSeededAndIndexed(object $db): void {
+        $dir = baithakStorageDir();
+        $seedFlag = $dir . '/db_seeded_v1.flag';
+        if (!file_exists($seedFlag)) {
+            self::seedIfEmpty($db);
+            @file_put_contents($seedFlag, (string)time());
+        }
+        $idxFlag = $dir . '/db_indexes_v1.flag';
+        if (!file_exists($idxFlag)) {
+            try {
+                $db->posts->createIndex(['createdAt' => -1]);
+                $db->stories->createIndex(['createdAt' => -1]);
+                $db->stories->createIndex(['expiresAtMs' => 1]);
+                $db->rooms->createIndex(['createdAt' => -1]);
+                $db->rooms->createIndex(['expiresAtMs' => 1]);
+                $db->notifications->createIndex(['userId' => 1, '_id' => -1]);
+                $db->messages->createIndex(['fromId' => 1, 'toId' => 1, 'createdAt' => -1]);
+                $db->sessions->createIndex(['expiresAt' => 1]);
+                @file_put_contents($idxFlag, (string)time());
+            } catch (Throwable $e) {
+                // Ignore index creation errors (e.g. read-only or concurrent creation)
+            }
+        }
     }
 
     private static function seedIfEmpty(object $db): void {

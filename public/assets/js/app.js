@@ -72,6 +72,10 @@
   let roomPollTimer = null;
   let roomCountdownTimer = null;
   let dmPollTimer = null;
+  let feedPollTimer = null;
+  let isPollingFeed = false;
+  let lastFeedSig = '';
+  const inFlightActions = new Set();
   let isSyncingRoomAudio = false;
   let shellBuilt = false;
   let shellLang = '';
@@ -1105,9 +1109,66 @@
     }
   }
 
+  function stopFeedPolling() {
+    if (feedPollTimer) {
+      clearInterval(feedPollTimer);
+      feedPollTimer = null;
+    }
+  }
+
   function stopAllPollers() {
     stopRoomPolling();
     stopDmPolling();
+    stopFeedPolling();
+  }
+
+  function buildFeedSig(posts, stories, notifications) {
+    const pSig = (posts || []).map(p => `${p.id}:${(p.likes || []).length}:${(p.comments || []).length}`).join('|');
+    const sSig = (stories || []).map(s => `${s.id}:${(s.likes || []).length}:${(s.seenBy || []).length}`).join('|');
+    const nSig = `${(notifications || []).length}:${(notifications || []).filter(n => n.unread).length}`;
+    return `${pSig}##${sSig}##${nSig}`;
+  }
+
+  async function pollFeedAndStories() {
+    if (isPollingFeed || state.loggedOut || state.route !== 'home') return;
+    if (document.visibilityState === 'hidden') return;
+    if (state.modal !== null) return;
+    const active = document.activeElement;
+    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') && !active.closest('#globalSearchInput')) {
+      return;
+    }
+    isPollingFeed = true;
+    try {
+      const params = new URLSearchParams();
+      params.set('action', 'feed_poll');
+      if (state.mood && state.mood !== 'All') params.set('mood', state.mood);
+      const data = await api('/api/social.php?' + params.toString());
+      if (!data || !data.ok) return;
+      const nextPosts = Array.isArray(data.posts) ? data.posts : state.posts;
+      const nextStories = Array.isArray(data.stories) ? data.stories : state.stories;
+      const nextNotifs = Array.isArray(data.notifications) ? data.notifications : state.notifications;
+      const sig = buildFeedSig(nextPosts, nextStories, nextNotifs);
+      if (sig !== lastFeedSig) {
+        lastFeedSig = sig;
+        state.posts = nextPosts;
+        state.stories = nextStories;
+        state.notifications = nextNotifs;
+        if (!state.search.trim()) {
+          render();
+        }
+      }
+    } catch (_) {
+      // Ignore transient poll errors
+    } finally {
+      isPollingFeed = false;
+    }
+  }
+
+  function startFeedPolling() {
+    stopFeedPolling();
+    if (state.loggedOut || state.route !== 'home') return;
+    lastFeedSig = buildFeedSig(state.posts, state.stories, state.notifications);
+    feedPollTimer = setInterval(pollFeedAndStories, 12000);
   }
 
   function startRoomPolling() {
@@ -1320,6 +1381,7 @@
     } else {
       render();
     }
+    startFeedPolling();
     if (state.spotifyAuth && state.spotifyAuth.isPremium) {
       ensureSpotifySdkReady().catch(() => {});
     }
@@ -1804,15 +1866,17 @@
         ${p.track ? renderTrackCard(p.track, false) : ''}
         ${(p.tags && p.tags.length) ? `<div class="post-tags">${p.tags.map(t => `<span data-tag="${esc(t)}">#${esc(t)}</span>`).join('')}</div>` : ''}
         <div class="post-actions">
-          <button type="button" class="${liked ? 'action-liked' : ''}" data-like-post="${esc(p.id)}">
-            ♥ <span>${(p.likes || []).length}</span>
+          <button type="button" class="${liked ? 'action-liked' : ''}" data-like-post="${esc(p.id)}" aria-label="Like">
+            <svg class="action-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>
+            <span>${(p.likes || []).length}</span>
           </button>
-          <button type="button" data-focus-comment="${esc(p.id)}">
-            💬 <span>${(p.comments || []).length}</span>
+          <button type="button" data-focus-comment="${esc(p.id)}" aria-label="Comment">
+            <svg class="action-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg>
+            <span>${(p.comments || []).length}</span>
           </button>
-          ${canDelete ? `<button type="button" class="delete-action" data-delete-post="${esc(p.id)}" title="Delete post">🗑️</button>` : ''}
-          <button type="button" class="save-action ${saved ? 'saved' : ''}" data-save-post="${esc(p.id)}" title="${t('nav_bookmarks', 'Bookmark')}">
-            🔖
+          ${canDelete ? `<button type="button" class="delete-action" data-delete-post="${esc(p.id)}" title="Delete post" aria-label="Delete post"><svg class="action-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg></button>` : ''}
+          <button type="button" class="save-action ${saved ? 'saved' : ''}" data-save-post="${esc(p.id)}" title="${t('nav_bookmarks', 'Bookmark')}" aria-label="Save">
+            <svg class="action-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>
           </button>
         </div>
         <div class="comment-list ${(p.comments || []).length === 0 ? 'empty' : ''}">
@@ -3947,6 +4011,20 @@
   // ==================== GLOBAL EVENT DELEGATION ====================
 
   document.addEventListener('click', async (e) => {
+    // Guard against accidental double-clicks / rapid bounce on any button
+    const clickedBtn = e.target.closest('button');
+    if (clickedBtn && e.detail > 1 && !clickedBtn.hasAttribute('data-allow-dblclick')) {
+      return;
+    }
+    if (clickedBtn) {
+      const nowTs = Date.now();
+      const prevTs = Number(clickedBtn.dataset.lastClickTs || 0);
+      if (nowTs - prevTs < 320) {
+        return;
+      }
+      clickedBtn.dataset.lastClickTs = String(nowTs);
+    }
+
     const viewUserBtn = e.target.closest('[data-view-user]');
     if (viewUserBtn) {
       state.modal = null;
@@ -4012,31 +4090,40 @@
     const followBtn = e.target.closest('[data-toggle-follow]');
     if (followBtn) {
       const targetId = followBtn.getAttribute('data-toggle-follow');
-      const wasRequested = state.viewingProfileRequested;
-      const res = await api('/api/social.php?action=toggle_follow', {
-        method: 'POST',
-        body: { userId: targetId }
-      });
-      if (res.ok) {
-        state.viewingProfileFollowing = !!res.following;
-        state.viewingProfileRequested = !!res.requested;
-        if (res.profile) {
-          state.viewingProfile = res.profile;
-          state.viewingProfileCanView = res.profile.canViewContent !== false;
-          if (!state.viewingProfileCanView) state.viewingProfilePosts = [];
-          const uIdx = state.users.findIndex(x => x.id === res.profile.id);
-          if (uIdx >= 0) state.users[uIdx] = res.profile;
-        } else if (state.viewingProfile) {
-          state.viewingProfile.followers = res.followers || [];
-          state.viewingProfile.followersCount = typeof res.followersCount === 'number' ? res.followersCount : (res.followers || []).length;
+      const lockKey = `follow:${targetId}`;
+      if (inFlightActions.has(lockKey)) return;
+      inFlightActions.add(lockKey);
+      followBtn.disabled = true;
+      try {
+        const wasRequested = state.viewingProfileRequested;
+        const res = await api('/api/social.php?action=toggle_follow', {
+          method: 'POST',
+          body: { userId: targetId }
+        });
+        if (res.ok) {
+          state.viewingProfileFollowing = !!res.following;
+          state.viewingProfileRequested = !!res.requested;
+          if (res.profile) {
+            state.viewingProfile = res.profile;
+            state.viewingProfileCanView = res.profile.canViewContent !== false;
+            if (!state.viewingProfileCanView) state.viewingProfilePosts = [];
+            const uIdx = state.users.findIndex(x => x.id === res.profile.id);
+            if (uIdx >= 0) state.users[uIdx] = res.profile;
+          } else if (state.viewingProfile) {
+            state.viewingProfile.followers = res.followers || [];
+            state.viewingProfile.followersCount = typeof res.followersCount === 'number' ? res.followersCount : (res.followers || []).length;
+          }
+          if (res.requested) toast('Follow request sent!');
+          else if (res.following) toast('Following!');
+          else if (wasRequested) toast('Follow request cancelled');
+          else toast('Unfollowed');
+          render();
+        } else {
+          toast(res.error || 'Could not update follow');
         }
-        if (res.requested) toast('Follow request sent!');
-        else if (res.following) toast('Following!');
-        else if (wasRequested) toast('Follow request cancelled');
-        else toast('Unfollowed');
-        render();
-      } else {
-        toast(res.error || 'Could not update follow');
+      } finally {
+        inFlightActions.delete(lockKey);
+        followBtn.disabled = false;
       }
       return;
     }
@@ -4117,6 +4204,7 @@
       state.route = nextRoute;
       if (nextRoute !== 'rooms') stopRoomPolling();
       if (nextRoute !== 'messages') stopDmPolling();
+      if (nextRoute !== 'home') stopFeedPolling();
 
       if (nextRoute === 'messages') {
         state.activePeerId = null;
@@ -4137,6 +4225,7 @@
         startRoomPolling();
       } else {
         render();
+        if (nextRoute === 'home') startFeedPolling();
       }
       return;
     }
@@ -4930,34 +5019,41 @@
     const likeBtn = e.target.closest('[data-like-post]');
     if (likeBtn && state.user) {
       const postId = likeBtn.getAttribute('data-like-post');
-      const uid = state.user.id;
-      const lists = [state.posts, state.savedPosts, state.searchResults.posts, state.viewingProfilePosts];
-      const targetPost = lists.map(a => (a || []).find(x => x.id === postId)).find(Boolean);
-      const prevLikes = targetPost ? [...(targetPost.likes || [])] : null;
-      if (targetPost) {
-        const idx = targetPost.likes.indexOf(uid);
-        const nextLikes = [...targetPost.likes];
-        if (idx >= 0) nextLikes.splice(idx, 1);
-        else nextLikes.push(uid);
-        lists.forEach(arr => {
-          const p = (arr || []).find(x => x.id === postId);
-          if (p) p.likes = nextLikes;
-        });
-        updateSinglePostCardInPlace(postId);
-      }
-      const res = await api('/api/posts.php?action=like', { method: 'POST', body: { postId } });
-      if (res.ok) {
-        lists.forEach(arr => {
-          const p = (arr || []).find(x => x.id === postId);
-          if (p) p.likes = res.likes;
-        });
-        if (!updateSinglePostCardInPlace(postId)) render();
-      } else if (prevLikes) {
-        lists.forEach(arr => {
-          const p = (arr || []).find(x => x.id === postId);
-          if (p) p.likes = prevLikes;
-        });
-        updateSinglePostCardInPlace(postId);
+      const lockKey = `like:${postId}`;
+      if (inFlightActions.has(lockKey)) return;
+      inFlightActions.add(lockKey);
+      try {
+        const uid = state.user.id;
+        const lists = [state.posts, state.savedPosts, state.searchResults.posts, state.viewingProfilePosts];
+        const targetPost = lists.map(a => (a || []).find(x => x.id === postId)).find(Boolean);
+        const prevLikes = targetPost ? [...(targetPost.likes || [])] : null;
+        if (targetPost) {
+          const idx = targetPost.likes.indexOf(uid);
+          const nextLikes = [...targetPost.likes];
+          if (idx >= 0) nextLikes.splice(idx, 1);
+          else nextLikes.push(uid);
+          lists.forEach(arr => {
+            const p = (arr || []).find(x => x.id === postId);
+            if (p) p.likes = nextLikes;
+          });
+          updateSinglePostCardInPlace(postId);
+        }
+        const res = await api('/api/posts.php?action=like', { method: 'POST', body: { postId } });
+        if (res.ok) {
+          lists.forEach(arr => {
+            const p = (arr || []).find(x => x.id === postId);
+            if (p) p.likes = res.likes;
+          });
+          if (!updateSinglePostCardInPlace(postId)) render();
+        } else if (prevLikes) {
+          lists.forEach(arr => {
+            const p = (arr || []).find(x => x.id === postId);
+            if (p) p.likes = prevLikes;
+          });
+          updateSinglePostCardInPlace(postId);
+        }
+      } finally {
+        inFlightActions.delete(lockKey);
       }
       return;
     }
@@ -4965,16 +5061,25 @@
     const deleteBtn = e.target.closest('[data-delete-post]');
     if (deleteBtn) {
       const postId = deleteBtn.getAttribute('data-delete-post');
-      const res = await api('/api/posts.php?action=delete', { method: 'POST', body: { postId } });
-      if (res.ok) {
-        toast('Post deleted');
-        state.posts = state.posts.filter(p => p.id !== postId);
-        state.savedPosts = state.savedPosts.filter(p => p.id !== postId);
-        state.viewingProfilePosts = state.viewingProfilePosts.filter(p => p.id !== postId);
-        state.searchResults.posts = state.searchResults.posts.filter(p => p.id !== postId);
-        render();
-      } else {
-        toast(res.error || 'Could not delete post');
+      const lockKey = `delete:${postId}`;
+      if (inFlightActions.has(lockKey)) return;
+      inFlightActions.add(lockKey);
+      deleteBtn.disabled = true;
+      try {
+        const res = await api('/api/posts.php?action=delete', { method: 'POST', body: { postId } });
+        if (res.ok) {
+          toast('Post deleted');
+          state.posts = state.posts.filter(p => p.id !== postId);
+          state.savedPosts = state.savedPosts.filter(p => p.id !== postId);
+          state.viewingProfilePosts = state.viewingProfilePosts.filter(p => p.id !== postId);
+          state.searchResults.posts = state.searchResults.posts.filter(p => p.id !== postId);
+          render();
+        } else {
+          toast(res.error || 'Could not delete post');
+        }
+      } finally {
+        inFlightActions.delete(lockKey);
+        deleteBtn.disabled = false;
       }
       return;
     }
@@ -4982,46 +5087,47 @@
     const saveBtn = e.target.closest('[data-save-post]');
     if (saveBtn && state.user) {
       const postId = saveBtn.getAttribute('data-save-post');
-      const uid = state.user.id;
-      const lists = [state.posts, state.savedPosts, state.searchResults.posts, state.viewingProfilePosts];
-      const targetPost = lists.map(a => (a || []).find(x => x.id === postId)).find(Boolean);
-      const prevSaved = targetPost ? [...(targetPost.savedBy || [])] : null;
-      let optimisticSaved = false;
-      if (targetPost) {
-        const idx = targetPost.savedBy.indexOf(uid);
-        const nextSaved = [...targetPost.savedBy];
-        if (idx >= 0) {
-          nextSaved.splice(idx, 1);
-          optimisticSaved = false;
-        } else {
-          nextSaved.push(uid);
-          optimisticSaved = true;
+      const lockKey = `save:${postId}`;
+      if (inFlightActions.has(lockKey)) return;
+      inFlightActions.add(lockKey);
+      try {
+        const uid = state.user.id;
+        const lists = [state.posts, state.savedPosts, state.searchResults.posts, state.viewingProfilePosts];
+        const targetPost = lists.map(a => (a || []).find(x => x.id === postId)).find(Boolean);
+        const prevSaved = targetPost ? [...(targetPost.savedBy || [])] : null;
+        if (targetPost) {
+          const idx = targetPost.savedBy.indexOf(uid);
+          const nextSaved = [...targetPost.savedBy];
+          if (idx >= 0) nextSaved.splice(idx, 1);
+          else nextSaved.push(uid);
+          lists.forEach(arr => {
+            const p = (arr || []).find(x => x.id === postId);
+            if (p) p.savedBy = nextSaved;
+          });
+          updateSinglePostCardInPlace(postId);
         }
-        lists.forEach(arr => {
-          const p = (arr || []).find(x => x.id === postId);
-          if (p) p.savedBy = nextSaved;
-        });
-        updateSinglePostCardInPlace(postId);
-      }
-      const res = await api('/api/posts.php?action=save', { method: 'POST', body: { postId } });
-      if (res.ok) {
-        toast(res.saved ? 'Saved to bookmarks' : 'Removed from bookmarks');
-        lists.forEach(arr => {
-          const p = (arr || []).find(x => x.id === postId);
-          if (p && res.savedBy) p.savedBy = res.savedBy;
-        });
-        if (!res.saved && state.route === 'bookmarks') {
-          state.savedPosts = state.savedPosts.filter(p => p.id !== postId);
-          render();
-        } else if (!updateSinglePostCardInPlace(postId)) {
-          render();
+        const res = await api('/api/posts.php?action=save', { method: 'POST', body: { postId } });
+        if (res.ok) {
+          toast(res.saved ? 'Saved to bookmarks' : 'Removed from bookmarks');
+          lists.forEach(arr => {
+            const p = (arr || []).find(x => x.id === postId);
+            if (p && res.savedBy) p.savedBy = res.savedBy;
+          });
+          if (!res.saved && state.route === 'bookmarks') {
+            state.savedPosts = state.savedPosts.filter(p => p.id !== postId);
+            render();
+          } else if (!updateSinglePostCardInPlace(postId)) {
+            render();
+          }
+        } else if (prevSaved) {
+          lists.forEach(arr => {
+            const p = (arr || []).find(x => x.id === postId);
+            if (p) p.savedBy = prevSaved;
+          });
+          updateSinglePostCardInPlace(postId);
         }
-      } else if (prevSaved) {
-        lists.forEach(arr => {
-          const p = (arr || []).find(x => x.id === postId);
-          if (p) p.savedBy = prevSaved;
-        });
-        updateSinglePostCardInPlace(postId);
+      } finally {
+        inFlightActions.delete(lockKey);
       }
       return;
     }
@@ -5278,7 +5384,7 @@
   // Double-tap post card to like
   document.addEventListener('dblclick', async (e) => {
     const card = e.target.closest('.post-card');
-    if (!card || e.target.closest('button, input, textarea')) return;
+    if (!card || e.target.closest('button, input, textarea, a, [data-tag], [data-view-user], .comment-list, .track-card')) return;
     const burst = document.createElement('div');
     burst.className = 'heart-burst';
     burst.textContent = '❤️';
@@ -5300,11 +5406,21 @@
     e.preventDefault();
     const commentForm = e.target.closest('[data-comment-form]');
     if (commentForm) {
+      if (commentForm.dataset.submitting === '1') return;
       const postId = commentForm.getAttribute('data-comment-form');
       const input = commentForm.querySelector('input');
+      const submitBtn = commentForm.querySelector('button[type="submit"]');
       const text = input.value.trim();
       if (!text) return;
-      const res = await api('/api/posts.php?action=comment', { method: 'POST', body: { postId, text } });
+      commentForm.dataset.submitting = '1';
+      if (submitBtn) submitBtn.disabled = true;
+      let res;
+      try {
+        res = await api('/api/posts.php?action=comment', { method: 'POST', body: { postId, text } });
+      } finally {
+        delete commentForm.dataset.submitting;
+        if (submitBtn) submitBtn.disabled = false;
+      }
       if (res.ok) {
         [state.posts, state.searchResults.posts, state.viewingProfilePosts].forEach(arr => {
           const p = (arr || []).find(x => x.id === postId);

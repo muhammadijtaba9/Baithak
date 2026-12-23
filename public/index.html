@@ -409,6 +409,7 @@ img{max-width:100%;}
 .post-actions button{display:flex; align-items:center; gap:6px; color:var(--muted); font-size:12.5px; font-weight:700; padding:7px 12px; border-radius:10px;}
 .post-actions button:hover{background:var(--teal-soft); color:var(--teal);}
 .post-actions .action-liked{color:var(--saffron-ink); background:var(--saffron-soft);}
+.post-actions .action-liked svg,.post-actions .save-action.saved svg{fill:currentColor;}
 .post-actions .save-action{margin-left:auto;}
 .post-actions .save-action.saved{color:var(--teal); background:var(--teal-soft);}
 .post-actions .delete-action:hover{background:rgba(200,70,54,.12); color:var(--danger);}
@@ -706,13 +707,13 @@ html.modal-open,body.modal-open{overflow:hidden !important; overscroll-behavior:
 <body>
 <div id="app"></div>
 <audio id="spotifyAudioPlayer" class="hidden"></audio>
-<script src="https://cdn.jsdelivr.net/npm/lucide@0.263.0/dist/umd/lucide.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/lucide@0.263.0/dist/umd/lucide.min.js" defer></script>
 <script src="https://www.youtube.com/iframe_api" async></script>
 <script>
 window.__spotifySdkReady = false;
 window.onSpotifyWebPlaybackSDKReady = function () { window.__spotifySdkReady = true; };
 </script>
 <script src="https://sdk.scdn.co/spotify-player.js" async></script>
-<script src="/assets/js/app.js?v=22"></script>
+<script src="/assets/js/app.js?v=23" defer></script>
 </body>
 </html>

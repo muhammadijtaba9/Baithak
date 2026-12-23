@@ -26,22 +26,28 @@ if ($action === 'bootstrap') {
     purgeExpiredRooms($db);
     purgeExpiredStories($db);
 
-    $rawUsers = iterator_to_array($db->users->find());
+    $rawUsers = iterator_to_array($db->users->find([], ['projection' => ['password' => 0, 'spotifyOAuth' => 0]]));
     $privacyIndex = buildUserPrivacyIndex($db, $rawUsers);
 
+    $nowMs = (int)round(microtime(true) * 1000);
     $stories = [];
-    foreach ($db->stories->find([], ['sort' => ['createdAt' => -1], 'limit' => 50]) as $d) {
+    foreach ($db->stories->find([], ['sort' => ['createdAt' => -1], 'limit' => 30]) as $d) {
         $s = formatStoryDocForViewer($d, $uid);
+        $exp = isset($s['expiresAtMs']) ? (int)$s['expiresAtMs'] : 0;
+        if ($exp > 0 && $nowMs >= $exp) continue;
         if (!canViewAuthorId((string)($s['userId'] ?? ''), $uid, $privacyIndex)) {
             continue;
         }
         $stories[] = $s;
     }
 
-    $rooms = array_map(
-        fn($d) => formatRoomDocForViewer($d, $uid),
-        iterator_to_array($db->rooms->find([], ['sort' => ['createdAt' => -1], 'limit' => 40]))
-    );
+    $rooms = [];
+    foreach ($db->rooms->find([], ['sort' => ['createdAt' => -1], 'limit' => 25]) as $d) {
+        $r = formatRoomDocForViewer($d, $uid);
+        $exp = isset($r['expiresAtMs']) ? (int)$r['expiresAtMs'] : 0;
+        if ($exp > 0 && $nowMs >= $exp) continue;
+        $rooms[] = $r;
+    }
 
     $circles = array_map(function ($d) {
         $a = normalizeDoc($d);
@@ -59,7 +65,7 @@ if ($action === 'bootstrap') {
 
     $notifications = array_map(
         fn($n) => normalizeDoc($n),
-        iterator_to_array($db->notifications->find(['userId' => $uid], ['sort' => ['_id' => -1], 'limit' => 60]))
+        iterator_to_array($db->notifications->find(['userId' => $uid], ['sort' => ['_id' => -1], 'limit' => 30]))
     );
 
     $spotifySess = getSpotifyOAuthSession($user);
@@ -90,10 +96,10 @@ if ($action === 'bootstrap') {
 
     if (!empty($_GET['withPosts'])) {
         $posts = [];
-        foreach ($db->posts->find([], ['sort' => ['createdAt' => -1], 'limit' => 100]) as $doc) {
+        foreach ($db->posts->find([], ['sort' => ['createdAt' => -1], 'limit' => 40]) as $doc) {
             if (!canViewPostDoc($doc, $uid, $privacyIndex)) continue;
             $posts[] = formatPostForViewer($doc, $uid);
-            if (count($posts) >= 60) break;
+            if (count($posts) >= 30) break;
         }
         $payload['posts'] = $posts;
     }
@@ -103,6 +109,40 @@ if ($action === 'bootstrap') {
 
 $user = resolveCurrentUser($db);
 $uid = $user['id'];
+
+if ($action === 'feed_poll') {
+    $mood = trim((string)($_GET['mood'] ?? 'All'));
+    $filter = [];
+    if ($mood !== '' && $mood !== 'All') {
+        $filter['mood'] = $mood;
+    }
+    $privacyIndex = buildUserPrivacyIndex($db);
+    $posts = [];
+    foreach ($db->posts->find($filter, ['sort' => ['createdAt' => -1], 'limit' => 40]) as $doc) {
+        if (!canViewPostDoc($doc, $uid, $privacyIndex)) continue;
+        $posts[] = formatPostForViewer($doc, $uid);
+        if (count($posts) >= 30) break;
+    }
+    $nowMs = (int)round(microtime(true) * 1000);
+    $stories = [];
+    foreach ($db->stories->find([], ['sort' => ['createdAt' => -1], 'limit' => 30]) as $d) {
+        $s = formatStoryDocForViewer($d, $uid);
+        $exp = isset($s['expiresAtMs']) ? (int)$s['expiresAtMs'] : 0;
+        if ($exp > 0 && $nowMs >= $exp) continue;
+        if (!canViewAuthorId((string)($s['userId'] ?? ''), $uid, $privacyIndex)) continue;
+        $stories[] = $s;
+    }
+    $notifications = array_map(
+        fn($n) => normalizeDoc($n),
+        iterator_to_array($db->notifications->find(['userId' => $uid], ['sort' => ['_id' => -1], 'limit' => 30]))
+    );
+    jsonOut([
+        'ok' => true,
+        'posts' => $posts,
+        'stories' => $stories,
+        'notifications' => $notifications
+    ]);
+}
 
 if ($action === 'search') {
     $q = trim((string)($_GET['q'] ?? ''));
@@ -378,8 +418,18 @@ function formatStoryDocForViewer(array|object $d, string $viewerId): array {
     return $s;
 }
 
-function purgeExpiredStories(object $db): void {
+function purgeExpiredStories(object $db, bool $force = false): void {
+    $flag = baithakStorageDir() . '/purge_stories.flag';
+    $now = time();
+    if (!$force && file_exists($flag) && ($now - (int)@file_get_contents($flag)) < 60) {
+        return;
+    }
+    @file_put_contents($flag, (string)$now);
     $nowMs = (int)round(microtime(true) * 1000);
+    if (!DB::isFallback()) {
+        $db->stories->deleteMany(['expiresAtMs' => ['$gt' => 0, '$lte' => $nowMs]]);
+        return;
+    }
     foreach ($db->stories->find([]) as $sDoc) {
         $s = formatStoryDoc($sDoc);
         $exp = isset($s['expiresAtMs']) ? (int)$s['expiresAtMs'] : 0;
@@ -617,8 +667,18 @@ if ($action === 'create_room') {
     jsonOut(['ok' => true, 'room' => formatRoomDocForViewer($doc, $uid)], 201);
 }
 
-function purgeExpiredRooms(object $db): void {
+function purgeExpiredRooms(object $db, bool $force = false): void {
+    $flag = baithakStorageDir() . '/purge_rooms.flag';
+    $now = time();
+    if (!$force && file_exists($flag) && ($now - (int)@file_get_contents($flag)) < 60) {
+        return;
+    }
+    @file_put_contents($flag, (string)$now);
     $nowMs = (int)round(microtime(true) * 1000);
+    if (!DB::isFallback()) {
+        $db->rooms->deleteMany(['expiresAtMs' => ['$gt' => 0, '$lte' => $nowMs]]);
+        return;
+    }
     foreach ($db->rooms->find([]) as $rDoc) {
         $r = normalizeDoc($rDoc);
         $exp = isset($r['expiresAtMs']) ? (int)$r['expiresAtMs'] : 0;
