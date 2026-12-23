@@ -331,12 +331,18 @@ img{max-width:100%;}
 /* Stories */
 .stories-section{background:var(--paper); border:1px solid var(--line); border-radius:var(--radius-md); padding:15px 16px; margin-bottom:16px; box-shadow:var(--shadow-sm);}
 .stories-row{display:flex; gap:14px; overflow-x:auto; scrollbar-width:none;}
-.story-item{display:flex; flex:0 0 auto; flex-direction:column; align-items:center; gap:6px; font-size:11.5px; font-weight:600; color:var(--muted); max-width:74px; cursor:pointer;}
+.story-item{display:flex; flex:0 0 auto; flex-direction:column; align-items:center; gap:6px; font-size:11.5px; font-weight:600; color:var(--muted); max-width:74px; cursor:pointer; position:relative;}
 .story-ring{width:68px; height:68px; padding:3px; background:linear-gradient(135deg, #16A34A, #2EC4C6); border-radius:22px; position:relative; transition:opacity .2s ease, filter .2s ease;}
 .story-ring.seen{background:var(--line-strong); opacity:.58;}
 .story-item.seen > span{opacity:.72;}
 .story-ring span.init{display:grid; place-items:center; height:100%; width:100%; border-radius:19px; color:#fff; font-size:20px; font-weight:700; border:2.5px solid var(--paper); overflow:hidden;}
 .story-ring img{width:100%; height:100%; object-fit:cover; display:block;}
+.story-count-badge{position:absolute; top:-4px; right:-4px; min-width:20px; height:20px; padding:0 5px; border-radius:999px; background:var(--teal-btn); color:#fff; font-size:10.5px; font-weight:800; display:grid; place-items:center; border:2px solid var(--paper); box-shadow:0 2px 6px rgba(0,0,0,.18);}
+.story-partitions{display:flex; gap:5px; margin-bottom:12px;}
+.story-partition{flex:1; height:4px; border-radius:999px; background:var(--line-strong); overflow:hidden; cursor:pointer; padding:0; border:0; transition:background .15s ease, transform .12s ease;}
+.story-partition:hover{transform:scaleY(1.35);}
+.story-partition.done{background:var(--teal);}
+.story-partition.active{background:linear-gradient(90deg, var(--teal), var(--saffron));}
 .story-add{background:var(--saffron-soft); border:2px dashed var(--teal); padding:2px;}
 .story-add span.init{background:transparent; color:var(--teal); font-size:24px; border:0;}
 .story-actions-bar{display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:12px;}

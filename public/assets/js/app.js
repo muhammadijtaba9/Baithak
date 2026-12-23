@@ -1124,7 +1124,7 @@
 
   function buildFeedSig(posts, stories, notifications) {
     const pSig = (posts || []).map(p => `${p.id}:${(p.likes || []).length}:${(p.comments || []).length}`).join('|');
-    const sSig = (stories || []).map(s => `${s.id}:${(s.likes || []).length}:${(s.seenBy || []).length}`).join('|');
+    const sSig = (stories || []).map(s => `${s.id}:${(s.likes || []).length}:${(s.seenBy || []).length}:${(s.replies || []).length}`).join('|');
     const nSig = `${(notifications || []).length}:${(notifications || []).filter(n => n.unread).length}`;
     return `${pSig}##${sSig}##${nSig}`;
   }
@@ -1168,8 +1168,14 @@
     stopFeedPolling();
     if (state.loggedOut || state.route !== 'home') return;
     lastFeedSig = buildFeedSig(state.posts, state.stories, state.notifications);
-    feedPollTimer = setInterval(pollFeedAndStories, 12000);
+    feedPollTimer = setInterval(pollFeedAndStories, 6000);
   }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && !state.loggedOut && state.route === 'home') {
+      pollFeedAndStories();
+    }
+  });
 
   function startRoomPolling() {
     stopRoomPolling();
@@ -1997,6 +2003,42 @@
     return (state.stories || []).filter(s => !s.expiresAtMs || Number(s.expiresAtMs) > now);
   }
 
+  function getGroupedStories() {
+    const active = getActiveStories();
+    const uId = state.user ? state.user.id : '';
+    const map = new Map();
+    active.forEach(s => {
+      const uidKey = s.userId || s.id;
+      if (!map.has(uidKey)) {
+        map.set(uidKey, {
+          userId: uidKey,
+          userName: s.userName || 'Member',
+          userColor: s.userColor || '#0E8A8C',
+          userAvatar: s.userAvatar || '',
+          userAvatarRatio: s.userAvatarRatio || 'circle',
+          stories: []
+        });
+      }
+      map.get(uidKey).stories.push(s);
+    });
+    const groups = Array.from(map.values()).map(g => {
+      // Order each user's stories chronologically (oldest -> newest) like Instagram
+      g.stories.sort((a, b) => {
+        const ta = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+        const tb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+        return ta - tb;
+      });
+      g.allSeen = uId ? g.stories.every(st => (st.seenBy || []).includes(uId)) : false;
+      g.firstUnseen = g.stories.find(st => !uId || !(st.seenBy || []).includes(uId)) || g.stories[0];
+      return g;
+    });
+    return groups;
+  }
+
+  function getOrderedStoriesForNavigation() {
+    return getGroupedStories().flatMap(g => g.stories);
+  }
+
   async function markStoryViewed(storyId) {
     if (!storyId || !state.user) return;
     const uId = state.user.id;
@@ -2005,11 +2047,15 @@
       s.seenBy = Array.isArray(s.seenBy) ? s.seenBy : [];
       if (!s.seenBy.includes(uId)) {
         s.seenBy.push(uId);
-        const itemEl = document.querySelector(`.story-item[data-view-story="${CSS.escape(storyId)}"]`);
-        if (itemEl) {
-          itemEl.classList.add('seen');
-          const ring = itemEl.querySelector('.story-ring');
-          if (ring) ring.classList.add('seen');
+        const userStories = getActiveStories().filter(x => x.userId === s.userId);
+        const allUserStoriesSeen = userStories.every(x => (x.seenBy || []).includes(uId));
+        if (allUserStoriesSeen) {
+          const itemEl = document.querySelector(`.story-item[data-view-story-user="${CSS.escape(s.userId)}"]`);
+          if (itemEl) {
+            itemEl.classList.add('seen');
+            const ring = itemEl.querySelector('.story-ring');
+            if (ring) ring.classList.add('seen');
+          }
         }
       }
     }
@@ -2037,7 +2083,7 @@
     const u = state.user || { name: 'Friend', color: '#0E8A8C' };
     const moods = ['All', 'Chill', 'Curious', 'Focus', 'Need Advice'];
     const moodLabel = (m) => t('mood_' + m.replace(/\s+/g, ''), m);
-    const activeStories = getActiveStories();
+    const storyGroups = getGroupedStories();
     return `
       <div class="content-grid">
         <div>
@@ -2055,16 +2101,17 @@
                 <div class="story-ring story-add"><span class="init">+</span></div>
                 <span>${esc(t('add_story', 'Add Story'))}</span>
               </div>
-              ${activeStories.map(s => {
-                const isSeen = (s.seenBy || []).includes(u.id);
-                const sAvatar = resolveAvatar(s.userId, s.userAvatar);
+              ${storyGroups.map(g => {
+                const isSeen = g.allSeen;
+                const sAvatar = resolveAvatar(g.userId, g.userAvatar);
+                const count = g.stories.length;
                 return `
-                  <div class="story-item ${isSeen ? 'seen' : ''}" data-view-story="${esc(s.id)}">
+                  <div class="story-item ${isSeen ? 'seen' : ''}" data-view-story-user="${esc(g.userId)}">
                     <div class="story-ring ${isSeen ? 'seen' : ''}">
-                      <span class="init" style="background:${esc(s.userColor || '#0E8A8C')}">${sAvatar ? `<img src="${esc(sAvatar)}" alt="${esc(s.userName || 'Story')}">` : esc((s.userName || 'S')[0])}</span>
-                      <b></b>
+                      <span class="init" style="background:${esc(g.userColor || '#0E8A8C')}">${sAvatar ? `<img src="${esc(sAvatar)}" alt="${esc(g.userName || 'Story')}">` : esc((g.userName || 'S')[0])}</span>
+                      ${count > 1 ? `<span class="story-count-badge">${count}</span>` : ''}
                     </div>
-                    <span>${esc(s.userName)}</span>
+                    <span>${esc(g.userName)}</span>
                   </div>
                 `;
               }).join('')}
@@ -3406,9 +3453,9 @@
         </div>
       `;
     } else if (state.modal === 'view_story') {
-      const activeStories = getActiveStories();
-      const idx = activeStories.findIndex(x => x.id === state.viewingStoryId);
-      const s = activeStories[idx] || activeStories[0];
+      const orderedStories = getOrderedStoriesForNavigation();
+      const idx = orderedStories.findIndex(x => x.id === state.viewingStoryId);
+      const s = orderedStories[idx] || orderedStories[0];
       if (!s) {
         state.modal = null;
         document.documentElement.classList.remove('modal-open');
@@ -3416,6 +3463,9 @@
         wrap.innerHTML = '';
         return;
       }
+      const userGroup = getGroupedStories().find(g => g.userId === s.userId);
+      const userStories = userGroup ? userGroup.stories : [s];
+      const userStoryIdx = Math.max(0, userStories.findIndex(x => x.id === s.id));
       const u = state.user || {};
       const isAuthor = s.userId === u.id;
       const likes = Array.isArray(s.likes) ? s.likes : [];
@@ -3430,11 +3480,21 @@
       wrap.innerHTML = `
         <div class="modal-backdrop" id="closeModalBackdrop">
           <div class="modal">
+            ${userStories.length > 0 ? `
+              <div class="story-partitions" aria-label="Story progress">
+                ${userStories.map((st, pIdx) => `
+                  <button type="button"
+                    class="story-partition ${pIdx < userStoryIdx ? 'done' : (pIdx === userStoryIdx ? 'active' : '')}"
+                    data-jump-story="${esc(st.id)}"
+                    title="Story ${pIdx + 1} of ${userStories.length}"></button>
+                `).join('')}
+              </div>
+            ` : ''}
             <div class="modal-head">
               <button type="button" class="author-link" data-view-user="${esc(s.userId)}" style="min-width:0">
                 ${avatarHtml(s.userName, s.userColor || '#0E8A8C', 40, resolveAvatar(s.userId, s.userAvatar), resolveAvatarRatio(s.userId, s.userAvatarRatio))}
                 <div style="min-width:0">
-                  <strong style="display:block;font-size:15px">${esc(s.userName)}</strong>
+                  <strong style="display:block;font-size:15px">${esc(s.userName)}${userStories.length > 1 ? ` <small style="font-weight:700;color:var(--teal);font-size:11px">(${userStoryIdx + 1}/${userStories.length})</small>` : ''}</strong>
                   <span style="font-size:11px;color:var(--muted)">${esc(timeLabel)}${remLabel ? ' • ⏱ ' + esc(remLabel) : ''}</span>
                 </div>
               </button>
@@ -3495,7 +3555,7 @@
 
             <div style="display:flex;justify-content:space-between;gap:10px">
               <button type="button" class="btn btn-sm btn-outline" id="prevStoryBtn" ${idx <= 0 ? 'disabled style="opacity:.45"' : ''}>← Previous</button>
-              <button type="button" class="btn btn-sm btn-teal" id="nextStoryBtn" ${idx >= activeStories.length - 1 ? 'disabled style="opacity:.45"' : ''}>Next →</button>
+              <button type="button" class="btn btn-sm btn-teal" id="nextStoryBtn" ${idx >= orderedStories.length - 1 ? 'disabled style="opacity:.45"' : ''}>Next →</button>
             </div>
           </div>
         </div>
@@ -4515,6 +4575,32 @@
       return;
     }
 
+    const storyUserBtn = e.target.closest('[data-view-story-user]');
+    if (storyUserBtn) {
+      const targetUid = storyUserBtn.getAttribute('data-view-story-user');
+      const group = getGroupedStories().find(g => g.userId === targetUid);
+      if (group && group.firstUnseen) {
+        state.viewingStoryId = group.firstUnseen.id;
+        state.showStoryViewers = false;
+        state.modal = 'view_story';
+        renderModal();
+        markStoryViewed(state.viewingStoryId);
+      }
+      return;
+    }
+
+    const jumpStoryBtn = e.target.closest('[data-jump-story]');
+    if (jumpStoryBtn) {
+      const targetSid = jumpStoryBtn.getAttribute('data-jump-story');
+      if (targetSid) {
+        state.viewingStoryId = targetSid;
+        state.showStoryViewers = false;
+        renderModal();
+        markStoryViewed(targetSid);
+      }
+      return;
+    }
+
     const storyBtn = e.target.closest('[data-view-story]');
     if (storyBtn) {
       state.viewingStoryId = storyBtn.getAttribute('data-view-story');
@@ -4526,10 +4612,10 @@
     }
 
     if (e.target.closest('#prevStoryBtn') || e.target.closest('#nextStoryBtn')) {
-      const activeStories = getActiveStories();
-      const idx = activeStories.findIndex(x => x.id === state.viewingStoryId);
+      const orderedStories = getOrderedStoriesForNavigation();
+      const idx = orderedStories.findIndex(x => x.id === state.viewingStoryId);
       const dir = e.target.closest('#nextStoryBtn') ? 1 : -1;
-      const next = activeStories[idx + dir];
+      const next = orderedStories[idx + dir];
       if (next) {
         state.viewingStoryId = next.id;
         state.showStoryViewers = false;
@@ -5574,31 +5660,41 @@
     }
 
     if (e.target.id === 'createStoryForm') {
-      const fd = new FormData(e.target);
-      const caption = String(fd.get('caption') || '').trim();
-      const fileInput = document.getElementById('storyImageFile');
-      let image = '';
-      if (fileInput && fileInput.files && fileInput.files[0]) {
-        const upFd = new FormData();
-        upFd.append('file', fileInput.files[0]);
-        const up = await api('/api/social.php?action=upload', { method: 'POST', body: upFd });
-        if (!up.ok || !up.url) {
-          toast(up.error || 'Story image upload failed');
-          return;
+      if (e.target.dataset.submitting === '1') return;
+      e.target.dataset.submitting = '1';
+      const submitBtn = e.target.querySelector('button[type="submit"]');
+      if (submitBtn) submitBtn.disabled = true;
+      try {
+        const fd = new FormData(e.target);
+        const caption = String(fd.get('caption') || '').trim();
+        const fileInput = document.getElementById('storyImageFile');
+        let image = '';
+        if (fileInput && fileInput.files && fileInput.files[0]) {
+          const upFd = new FormData();
+          upFd.append('file', fileInput.files[0]);
+          const up = await api('/api/social.php?action=upload', { method: 'POST', body: upFd });
+          if (!up.ok || !up.url) {
+            toast(up.error || 'Story image upload failed');
+            return;
+          }
+          image = up.url;
         }
-        image = up.url;
-      }
-      const res = await api('/api/social.php?action=create_story', {
-        method: 'POST',
-        body: { caption, image }
-      });
-      if (res.ok) {
-        state.modal = null;
-        if (res.story) state.stories.unshift(res.story);
-        toast('Story shared for 24 hours!');
-        render();
-      } else {
-        toast(res.error || 'Could not share story');
+        const res = await api('/api/social.php?action=create_story', {
+          method: 'POST',
+          body: { caption, image }
+        });
+        if (res.ok) {
+          state.modal = null;
+          if (res.story) state.stories.unshift(res.story);
+          lastFeedSig = buildFeedSig(state.posts, state.stories, state.notifications);
+          toast('Story shared for 24 hours!');
+          render();
+        } else {
+          toast(res.error || 'Could not share story');
+        }
+      } finally {
+        delete e.target.dataset.submitting;
+        if (submitBtn) submitBtn.disabled = false;
       }
       return;
     }
