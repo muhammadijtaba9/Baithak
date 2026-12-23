@@ -34,6 +34,8 @@
     dmThreads: [],
     dmMessages: [],
     dmSearch: '',
+    mutedDmPeers: (() => { try { return JSON.parse(localStorage.getItem('baithak_muted_dms') || '[]') || []; } catch (_) { return []; } })(),
+    dmLastSeenIds: (() => { try { return JSON.parse(localStorage.getItem('baithak_dm_seen') || '{}') || {}; } catch (_) { return {}; } })(),
     lang: localStorage.getItem('baithak_lang') || 'en',
     theme: localStorage.getItem('baithak_theme') || 'light',
     nowPlaying: null,
@@ -91,6 +93,9 @@
   let lastDmSignature = '';
   let lastNotifSig = '';
   let lastRoomCount = -1;
+  let lastDmBadgeSig = '';
+  let dmBannerTimer = null;
+  const lastBannerMsgIds = new Map();
 
   // Player engine state ('spotify_sdk' | 'youtube' | 'audio' | '')
   let activeEngine = '';
@@ -1203,6 +1208,102 @@
     return `${pSig}##${sSig}##${nSig}`;
   }
 
+  function isDmMuted(peerId) {
+    return Array.isArray(state.mutedDmPeers) && state.mutedDmPeers.includes(peerId);
+  }
+
+  function toggleMuteDm(peerId) {
+    if (!peerId) return false;
+    const list = Array.isArray(state.mutedDmPeers) ? [...state.mutedDmPeers] : [];
+    const idx = list.indexOf(peerId);
+    const nowMuted = idx < 0;
+    if (nowMuted) list.push(peerId);
+    else list.splice(idx, 1);
+    state.mutedDmPeers = list;
+    try { localStorage.setItem('baithak_muted_dms', JSON.stringify(list)); } catch (_) {}
+    updateShellChromeInPlace();
+    return nowMuted;
+  }
+
+  function markDmThreadSeen(peerId, msgId) {
+    if (!peerId || !msgId) return;
+    if (state.dmLastSeenIds[peerId] === msgId) return;
+    state.dmLastSeenIds[peerId] = msgId;
+    try { localStorage.setItem('baithak_dm_seen', JSON.stringify(state.dmLastSeenIds)); } catch (_) {}
+    updateShellChromeInPlace();
+  }
+
+  function isDmThreadUnread(th) {
+    if (!th || !th.peerId || !th.lastMsgId || !state.user) return false;
+    if (th.lastFromId === state.user.id) return false;
+    if (state.route === 'messages' && state.activePeerId === th.peerId) return false;
+    return state.dmLastSeenIds[th.peerId] !== th.lastMsgId;
+  }
+
+  function getUnreadDmCount() {
+    return (state.dmThreads || []).filter(th => !isDmMuted(th.peerId) && isDmThreadUnread(th)).length;
+  }
+
+  function dismissDmBanner() {
+    if (dmBannerTimer) {
+      clearTimeout(dmBannerTimer);
+      dmBannerTimer = null;
+    }
+    const existing = document.querySelector('.dm-banner');
+    if (existing) existing.remove();
+  }
+
+  function showDmBanner(th) {
+    if (!th || !th.peerId) return;
+    const peer = state.users.find(u => u.id === th.peerId) || { id: th.peerId, name: 'Baithak Member', color: '#0E8A8C' };
+    dismissDmBanner();
+    const el = document.createElement('div');
+    el.className = 'dm-banner';
+    el.setAttribute('data-open-dm-banner', th.peerId);
+    el.innerHTML = `
+      ${avatarHtml(peer.name, peer.color, 38, resolveAvatar(peer.id, peer.avatar), resolveAvatarRatio(peer.id, peer.avatarRatio))}
+      <div class="dm-banner-body">
+        <strong>${esc(peer.name)}</strong>
+        <span>${esc(th.lastText || 'New message')}</span>
+      </div>
+      <div class="dm-banner-actions">
+        <button type="button" class="btn btn-sm btn-outline" id="muteDmBannerBtn" data-peer-id="${esc(peer.id)}" title="Mute this chat">Mute</button>
+        <button type="button" class="icon-btn" id="dismissDmBannerBtn" title="Dismiss">✕</button>
+      </div>
+    `;
+    document.body.appendChild(el);
+    dmBannerTimer = setTimeout(() => {
+      dismissDmBanner();
+    }, 5500);
+  }
+
+  function handleIncomingDmThreads(threads) {
+    if (!Array.isArray(threads) || !state.user) return;
+    const myId = state.user.id;
+    threads.forEach(th => {
+      const peerId = th.peerId;
+      const msgId = th.lastMsgId;
+      if (!peerId || !msgId) return;
+      const prevBannerId = lastBannerMsgIds.get(peerId);
+      if (prevBannerId === undefined) {
+        lastBannerMsgIds.set(peerId, msgId);
+        return;
+      }
+      if (msgId !== prevBannerId) {
+        lastBannerMsgIds.set(peerId, msgId);
+        const isFromOther = th.lastFromId && th.lastFromId !== myId;
+        const inSameChat = state.route === 'messages' && state.activePeerId === peerId;
+        if (inSameChat) {
+          markDmThreadSeen(peerId, msgId);
+        } else if (isFromOther && !isDmMuted(peerId)) {
+          showDmBanner(th);
+        }
+      }
+    });
+    state.dmThreads = threads;
+    updateShellChromeInPlace();
+  }
+
   async function pollFeedAndStories() {
     if (isPollingFeed || state.loggedOut) return;
     if (document.visibilityState === 'hidden') return;
@@ -1222,10 +1323,8 @@
       const nextStories = Array.isArray(data.stories) ? data.stories : state.stories;
       const nextNotifs = Array.isArray(data.notifications) ? data.notifications : state.notifications;
 
-      const prevNotifIds = new Set((state.notifications || []).map(n => n.id));
-      const newDmNotifs = nextNotifs.filter(n => n.unread && n.type === 'dm' && !prevNotifIds.has(n.id));
-      if (newDmNotifs.length > 0 && !(state.route === 'messages' && state.activePeerId === newDmNotifs[0].peerId)) {
-        toast(newDmNotifs[0].text);
+      if (Array.isArray(data.dmThreads)) {
+        handleIncomingDmThreads(data.dmThreads);
       }
 
       const sig = buildFeedSig(nextPosts, nextStories, nextNotifs);
@@ -1528,6 +1627,19 @@
       state.circles = data.circles || [];
       state.notifications = data.notifications || [];
       state.dmThreads = data.dmThreads || [];
+      let seenChanged = false;
+      (state.dmThreads || []).forEach(th => {
+        if (th.peerId && th.lastMsgId) {
+          lastBannerMsgIds.set(th.peerId, th.lastMsgId);
+          if (!(th.peerId in state.dmLastSeenIds)) {
+            state.dmLastSeenIds[th.peerId] = th.lastMsgId;
+            seenChanged = true;
+          }
+        }
+      });
+      if (seenChanged) {
+        try { localStorage.setItem('baithak_dm_seen', JSON.stringify(state.dmLastSeenIds)); } catch (_) {}
+      }
       if (Array.isArray(data.posts)) {
         state.posts = data.posts;
       }
@@ -1664,6 +1776,10 @@
     if (state.route !== 'messages' || state.activePeerId !== peerId) return;
     if (data.ok) {
       state.dmMessages = data.messages || [];
+      const lastM = state.dmMessages[state.dmMessages.length - 1];
+      if (lastM && lastM.id) {
+        markDmThreadSeen(peerId, lastM.id);
+      }
       const newSig = peerId + '|' + state.dmMessages.map(m => m.id).join(',');
       if (opts.silent && newSig === lastDmSignature && !peerChanged) {
         return;
@@ -2091,6 +2207,7 @@
   function renderSidebar() {
     const u = state.user || { name: 'Member', handle: '@member', color: '#0E8A8C' };
     const unreadCount = getNotificationBadgeCount();
+    const unreadDmCount = getUnreadDmCount();
     const navItems = [
       { id: 'home', label: t('nav_home', 'Home Feed'), icon: 'home' },
       { id: 'rooms', label: t('nav_rooms', 'Baithak Rooms'), icon: 'radio', live: true },
@@ -2123,6 +2240,7 @@
               <span class="nav-icon-box"><i data-lucide="${item.icon}"></i></span>
               <span>${esc(item.label)}</span>
               ${item.live ? '<span class="nav-live"></span>' : ''}
+              ${item.id === 'messages' ? `<b id="navDmBadge" class="${unreadDmCount ? '' : 'hidden'}">${unreadDmCount || ''}</b>` : ''}
               ${item.id === 'notifications' ? `<b id="navNotifBadge" class="${unreadCount ? '' : 'hidden'}">${unreadCount || ''}</b>` : ''}
             </button>
           `).join('')}
@@ -2817,6 +2935,7 @@
   }
 
   function renderDmHeaderHtml(activePeer) {
+    const muted = activePeer ? isDmMuted(activePeer.id) : false;
     return `
       ${activePeer ? `
         <div style="display:flex;align-items:center;gap:10px;min-width:0">
@@ -2831,6 +2950,9 @@
             </div>
           </button>
         </div>
+        <button type="button" class="btn btn-sm ${muted ? 'btn-teal' : 'btn-outline'}" id="toggleMuteDmBtn" data-peer-id="${esc(activePeer.id)}" title="${muted ? 'Unmute notifications for this chat' : 'Mute notifications for this chat'}">
+          ${muted ? '🔕 Muted' : '🔔 Mute'}
+        </button>
       ` : '<strong>Messages</strong>'}
     `;
   }
@@ -2923,15 +3045,20 @@
       if (!p) return '';
       const snippet = (th.lastFromId === myId ? 'You: ' : '') + (th.lastText || '');
       const timeStr = formatLocalThreadTime(th.createdAt, th.lastTime);
+      const unread = !isDmMuted(p.id) && isDmThreadUnread(th);
+      const muted = isDmMuted(p.id);
       return `
         <button type="button" class="thread-row ${state.activePeerId === p.id ? 'active' : ''}" data-select-peer="${esc(p.id)}">
           ${avatarHtml(p.name, p.color, 44, resolveAvatar(p.id, p.avatar), resolveAvatarRatio(p.id, p.avatarRatio))}
           <div class="thread-meta">
             <div class="thread-top">
-              <strong>${esc(p.name)}</strong>
-              ${timeStr ? `<span class="thread-time">${esc(timeStr)}</span>` : ''}
+              <strong style="${unread ? 'color:var(--teal)' : ''}">${esc(p.name)}${muted ? ' <span title="Muted" style="font-size:11px;opacity:.7">🔕</span>' : ''}</strong>
+              <div style="display:flex;align-items:center;gap:6px">
+                ${unread ? '<span class="dm-unread-dot" title="Unread"></span>' : ''}
+                ${timeStr ? `<span class="thread-time">${esc(timeStr)}</span>` : ''}
+              </div>
             </div>
-            <span class="thread-preview">${esc(snippet)}</span>
+            <span class="thread-preview" style="${unread ? 'font-weight:700;color:var(--ink)' : ''}">${esc(snippet)}</span>
           </div>
         </button>
       `;
@@ -3153,10 +3280,7 @@
           ${visibleNotifs.length === 0 ? `<p style="margin:10px 0 0;color:var(--muted);font-size:13px">No notifications yet.</p>` : visibleNotifs.map(n => `
             <div style="padding:12px 0;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:12px">
               <span style="${n.unread ? 'font-weight:700' : ''}">${n.unread ? '<span style="color:var(--saffron);margin-right:6px">●</span>' : ''}${esc(n.text)}</span>
-              <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
-                ${n.type === 'dm' && n.peerId ? `<button type="button" class="btn btn-sm btn-outline" data-open-dm-notif="${esc(n.peerId)}">Reply</button>` : ''}
-                <small style="color:var(--muted);white-space:nowrap">${esc(formatMessageDateTime(n.createdAt, n.time))}</small>
-              </div>
+              <small style="color:var(--muted);white-space:nowrap">${esc(formatMessageDateTime(n.createdAt, n.time))}</small>
             </div>
           `).join('')}
         </div>
@@ -4037,6 +4161,7 @@
   }
 
   function renderMobileNav() {
+    const unreadDmCount = getUnreadDmCount();
     const items = [
       { id: 'home', label: t('mob_feed', 'Feed'), icon: 'home' },
       { id: 'rooms', label: t('mob_rooms', 'Rooms'), icon: 'radio' },
@@ -4050,6 +4175,7 @@
           <button type="button" class="${state.route === it.id ? 'active' : ''}" data-route="${it.id}">
             <i data-lucide="${it.icon}"></i>
             <span>${it.label}</span>
+            ${it.id === 'messages' ? `<b id="mobileDmBadge" class="${unreadDmCount ? '' : 'hidden'}">${unreadDmCount || ''}</b>` : ''}
           </button>
         `).join('')}
       </nav>
@@ -4163,6 +4289,18 @@
         }
       });
       lastNotifSig = notifSig;
+    }
+    const unreadDmCount = getUnreadDmCount();
+    const dmBadgeSig = String(unreadDmCount);
+    if (dmBadgeSig !== lastDmBadgeSig) {
+      ['navDmBadge', 'mobileDmBadge'].forEach(id => {
+        const badge = document.getElementById(id);
+        if (badge) {
+          badge.textContent = unreadDmCount ? String(unreadDmCount) : '';
+          badge.classList.toggle('hidden', !unreadDmCount);
+        }
+      });
+      lastDmBadgeSig = dmBadgeSig;
     }
     if (state.rooms.length !== lastRoomCount) {
       const roomsLbl = document.getElementById('topbarRoomsLabel');
@@ -4463,19 +4601,42 @@
       return;
     }
 
-    const openDmNotifBtn = e.target.closest('[data-open-dm-notif]');
-    if (openDmNotifBtn) {
-      const peerId = openDmNotifBtn.getAttribute('data-open-dm-notif');
+    if (e.target.closest('#dismissDmBannerBtn')) {
+      dismissDmBanner();
+      return;
+    }
+
+    if (e.target.closest('#muteDmBannerBtn')) {
+      const btn = e.target.closest('#muteDmBannerBtn');
+      const peerId = btn.getAttribute('data-peer-id');
+      toggleMuteDm(peerId);
+      dismissDmBanner();
+      toast('Chat muted');
+      return;
+    }
+
+    const dmBanner = e.target.closest('[data-open-dm-banner]');
+    if (dmBanner) {
+      const peerId = dmBanner.getAttribute('data-open-dm-banner');
+      dismissDmBanner();
       state.route = 'messages';
       state.activePeerId = peerId;
       state.dmSearch = '';
       state.dmMessages = [];
-      state.notifications.forEach(n => {
-        if (n.type === 'dm' && n.peerId === peerId) n.unread = false;
-      });
+      const th = (state.dmThreads || []).find(t => t.peerId === peerId);
+      if (th && th.lastMsgId) markDmThreadSeen(peerId, th.lastMsgId);
       render();
       await Promise.all([loadDmThreads(), loadMessages(peerId)]);
       startDmPolling();
+      return;
+    }
+
+    if (e.target.closest('#toggleMuteDmBtn')) {
+      const btn = e.target.closest('#toggleMuteDmBtn');
+      const peerId = btn.getAttribute('data-peer-id');
+      const muted = toggleMuteDm(peerId);
+      toast(muted ? 'Chat notifications muted' : 'Chat notifications unmuted');
+      updateMessagesViewInPlace();
       return;
     }
 

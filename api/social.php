@@ -140,7 +140,8 @@ if ($action === 'feed_poll') {
         'ok' => true,
         'posts' => $posts,
         'stories' => $stories,
-        'notifications' => $notifications
+        'notifications' => $notifications,
+        'dmThreads' => buildDmThreadsForUser($db, $uid)
     ]);
 }
 
@@ -1177,6 +1178,7 @@ function buildDmThreadsForUser(object $db, string $uid): array {
         $seenPeers[$peerId] = true;
         $threads[] = [
             'peerId' => $peerId,
+            'lastMsgId' => (string)($m['id'] ?? $m['_id'] ?? ''),
             'lastText' => (string)($m['text'] ?? ''),
             'lastFromId' => $fromId,
             'lastTime' => (string)($m['time'] ?? ''),
@@ -1199,11 +1201,6 @@ if ($action === 'messages') {
     if (!$peer) {
         jsonOut(['ok' => false, 'error' => 'Conversation partner not found'], 404);
     }
-    // Mark unread DM notifications from this peer as read when opening the chat
-    $db->notifications->updateMany(
-        ['userId' => $uid, 'type' => 'dm', 'peerId' => $peerId, 'unread' => true],
-        ['$set' => ['unread' => false]]
-    );
     $pair = [$uid, $peerId];
     sort($pair);
     $threadKey = implode('__', $pair);
@@ -1242,20 +1239,6 @@ if ($action === 'send_message') {
         'createdAt' => new MongoDB\BSON\UTCDateTime()
     ];
     $db->messages->insertOne($doc);
-    $preview = mb_strlen($text) > 70 ? mb_substr($text, 0, 70) . '…' : $text;
-    $db->notifications->insertOne([
-        '_id' => uid('n'),
-        'userId' => $peerId,
-        'type' => 'dm',
-        'fromUserId' => $uid,
-        'peerId' => $uid,
-        'icon' => 'send',
-        'text' => ($user['name'] ?? 'Someone') . ' sent you a message: "' . $preview . '"',
-        'time' => date('g:i A'),
-        'createdAt' => new MongoDB\BSON\UTCDateTime(),
-        'unread' => true,
-        'route' => 'messages',
-    ]);
     jsonOut([
         'ok' => true,
         'message' => normalizeDoc($doc),
