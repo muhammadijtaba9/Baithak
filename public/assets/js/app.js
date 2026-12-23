@@ -295,6 +295,40 @@
     return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
   }
 
+  function formatMessageDateTime(iso, fallback = '') {
+    if (!iso) return fallback || '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return fallback || '';
+    const timePart = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    const now = new Date();
+    const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const startMsg = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+    const diffDays = Math.round((startToday - startMsg) / 86400000);
+    if (diffDays === 0) return timePart;
+    if (diffDays === 1) return `Yesterday, ${timePart}`;
+    const sameYear = d.getFullYear() === now.getFullYear();
+    const datePart = d.toLocaleDateString([], sameYear
+      ? { month: 'short', day: 'numeric' }
+      : { month: 'short', day: 'numeric', year: 'numeric' });
+    return `${datePart}, ${timePart}`;
+  }
+
+  function formatMessageDayLabel(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const now = new Date();
+    const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const startMsg = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+    const diffDays = Math.round((startToday - startMsg) / 86400000);
+    if (diffDays === 0) return 'Today';
+    if (diffDays === 1) return 'Yesterday';
+    const sameYear = d.getFullYear() === now.getFullYear();
+    return d.toLocaleDateString([], sameYear
+      ? { weekday: 'short', month: 'short', day: 'numeric' }
+      : { month: 'short', day: 'numeric', year: 'numeric' });
+  }
+
   function extractSpotifyTrackId(track) {
     if (!track) return '';
     if (track.id && !String(track.id).startsWith('demo_')) {
@@ -1170,7 +1204,7 @@
   }
 
   async function pollFeedAndStories() {
-    if (isPollingFeed || state.loggedOut || state.route !== 'home') return;
+    if (isPollingFeed || state.loggedOut) return;
     if (document.visibilityState === 'hidden') return;
     if (state.modal !== null) return;
     const active = document.activeElement;
@@ -1187,14 +1221,26 @@
       const nextPosts = Array.isArray(data.posts) ? data.posts : state.posts;
       const nextStories = Array.isArray(data.stories) ? data.stories : state.stories;
       const nextNotifs = Array.isArray(data.notifications) ? data.notifications : state.notifications;
+
+      const prevNotifIds = new Set((state.notifications || []).map(n => n.id));
+      const newDmNotifs = nextNotifs.filter(n => n.unread && n.type === 'dm' && !prevNotifIds.has(n.id));
+      if (newDmNotifs.length > 0 && !(state.route === 'messages' && state.activePeerId === newDmNotifs[0].peerId)) {
+        toast(newDmNotifs[0].text);
+      }
+
       const sig = buildFeedSig(nextPosts, nextStories, nextNotifs);
       if (sig !== lastFeedSig) {
         lastFeedSig = sig;
-        state.posts = nextPosts;
-        state.stories = nextStories;
+        if (state.route === 'home') {
+          state.posts = nextPosts;
+          state.stories = nextStories;
+        }
         state.notifications = nextNotifs;
-        if (!state.search.trim()) {
+        if (state.route === 'home' && !state.search.trim()) {
           render();
+        } else {
+          updateShellChromeInPlace();
+          if (state.route === 'notifications') render();
         }
       }
     } catch (_) {
@@ -1206,7 +1252,7 @@
 
   function startFeedPolling() {
     stopFeedPolling();
-    if (state.loggedOut || state.route !== 'home') return;
+    if (state.loggedOut) return;
     lastFeedSig = buildFeedSig(state.posts, state.stories, state.notifications);
     feedPollTimer = setInterval(pollFeedAndStories, 6000);
   }
@@ -2793,12 +2839,19 @@
     if (!state.dmMessages.length) {
       return `<div style="color:var(--muted);font-size:12.5px;text-align:center;margin:auto">No messages yet. Say salam!</div>`;
     }
-    return state.dmMessages.map(m => `
-      <div class="chat-msg ${m.fromId === state.user.id ? 'mine' : ''}">
-        <div>${esc(m.text)}</div>
-        <div style="font-size:10px;opacity:.72;margin-top:4px">${esc(formatLocalTime(m.createdAt, m.time))}</div>
-      </div>
-    `).join('');
+    let prevDay = '';
+    return state.dmMessages.map(m => {
+      const dayLbl = formatMessageDayLabel(m.createdAt);
+      const showDivider = dayLbl && dayLbl !== prevDay;
+      if (dayLbl) prevDay = dayLbl;
+      return `
+        ${showDivider ? `<div style="align-self:center;font-size:11px;font-weight:700;color:var(--muted);background:var(--paper);border:1px solid var(--line);padding:3px 10px;border-radius:999px;margin:6px 0">${esc(dayLbl)}</div>` : ''}
+        <div class="chat-msg ${m.fromId === state.user.id ? 'mine' : ''}">
+          <div>${esc(m.text)}</div>
+          <div style="font-size:10px;opacity:.72;margin-top:4px">${esc(formatMessageDateTime(m.createdAt, m.time))}</div>
+        </div>
+      `;
+    }).join('');
   }
 
   function renderDmThreadItemsHtml() {
@@ -3100,7 +3153,10 @@
           ${visibleNotifs.length === 0 ? `<p style="margin:10px 0 0;color:var(--muted);font-size:13px">No notifications yet.</p>` : visibleNotifs.map(n => `
             <div style="padding:12px 0;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:12px">
               <span style="${n.unread ? 'font-weight:700' : ''}">${n.unread ? '<span style="color:var(--saffron);margin-right:6px">●</span>' : ''}${esc(n.text)}</span>
-              <small style="color:var(--muted);white-space:nowrap">${esc(formatLocalTime(n.createdAt, n.time))}</small>
+              <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
+                ${n.type === 'dm' && n.peerId ? `<button type="button" class="btn btn-sm btn-outline" data-open-dm-notif="${esc(n.peerId)}">Reply</button>` : ''}
+                <small style="color:var(--muted);white-space:nowrap">${esc(formatMessageDateTime(n.createdAt, n.time))}</small>
+              </div>
             </div>
           `).join('')}
         </div>
@@ -4404,6 +4460,22 @@
       state.accountActionError = '';
       state.modal = 'manage_account';
       renderModal();
+      return;
+    }
+
+    const openDmNotifBtn = e.target.closest('[data-open-dm-notif]');
+    if (openDmNotifBtn) {
+      const peerId = openDmNotifBtn.getAttribute('data-open-dm-notif');
+      state.route = 'messages';
+      state.activePeerId = peerId;
+      state.dmSearch = '';
+      state.dmMessages = [];
+      state.notifications.forEach(n => {
+        if (n.type === 'dm' && n.peerId === peerId) n.unread = false;
+      });
+      render();
+      await Promise.all([loadDmThreads(), loadMessages(peerId)]);
+      startDmPolling();
       return;
     }
 
