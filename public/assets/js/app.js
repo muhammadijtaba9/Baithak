@@ -76,6 +76,36 @@
   };
 
   let spotifyAbort = null;
+  let pendingDeepLink = null;
+
+  async function copyShareLink(url, label = 'Link') {
+    const shareUrl = String(url || window.location.origin);
+    let copied = false;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(shareUrl);
+        copied = true;
+      } catch (_) {}
+    }
+    if (!copied) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = shareUrl;
+        ta.setAttribute('readonly', '');
+        ta.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0;';
+        document.body.appendChild(ta);
+        ta.select();
+        ta.setSelectionRange(0, shareUrl.length);
+        copied = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch (_) {}
+    }
+    if (copied) {
+      toast(`${label} copied! Send it to anyone.`);
+    } else {
+      window.prompt('Copy this link:', shareUrl);
+    }
+  }
   let spotifyDebounce = null;
   let currentPlayerTrackKey = '';
   let roomPollTimer = null;
@@ -1585,7 +1615,7 @@
     }
 
     const pb = data.room.playback;
-    if (isJoined && pb && pb.track && (pb.isPlaying || autoPlayOnJoin)) {
+    if (isJoined && pb && pb.track) {
       const serverNow = Number(data.serverTimeMs || Date.now());
       const elapsedSec = pb.isPlaying ? Math.max(0, (serverNow - Number(pb.updatedAtMs || serverNow)) / 1000) : 0;
       const fullDurSec = getTrackDurationSec(pb.track);
@@ -1615,6 +1645,8 @@
         } else if (!pb.isPlaying && state.isPlaying) {
           pauseActivePlayer();
           seekActivePlayer(targetSec);
+        } else if (!pb.isPlaying && !state.isPlaying && drift > 1.5 && activeEngine) {
+          seekActivePlayer(targetSec);
         } else if (pb.isPlaying && drift > 3.8 && activeEngine) {
           seekActivePlayer(targetSec);
         }
@@ -1631,7 +1663,15 @@
     const spStatusParam = qp.get('spotify');
     const spTierParam = qp.get('tier');
     const spErrorParam = qp.get('spotify_error');
-    if (spStatusParam || spErrorParam) {
+    const roomParam = qp.get('room');
+    const postParam = qp.get('post');
+    if (roomParam || postParam) {
+      pendingDeepLink = {
+        roomId: roomParam || (pendingDeepLink ? pendingDeepLink.roomId : ''),
+        postId: postParam || (pendingDeepLink ? pendingDeepLink.postId : '')
+      };
+    }
+    if (spStatusParam || spErrorParam || roomParam || postParam) {
       try { window.history.replaceState({}, '', '/'); } catch (_) {}
     }
 
@@ -1686,12 +1726,62 @@
         : 'Spotify linked (Free tier — YouTube playback active).');
     }
 
+    if (data.ok && pendingDeepLink) {
+      const linkRoomId = pendingDeepLink.roomId;
+      const linkPostId = pendingDeepLink.postId;
+      pendingDeepLink = null;
+      if (linkRoomId) {
+        const targetRoom = state.rooms.find(r => r.id === linkRoomId);
+        if (targetRoom) {
+          if ((targetRoom.participants || []).includes(state.user.id)) {
+            state.activeRoomId = targetRoom.id;
+            state.route = 'rooms';
+          } else {
+            const jRes = await api('/api/social.php?action=join_room', {
+              method: 'POST',
+              body: { roomId: targetRoom.id }
+            });
+            if (jRes.ok && jRes.room) {
+              const rIdx = state.rooms.findIndex(r => r.id === targetRoom.id);
+              if (rIdx >= 0) state.rooms[rIdx] = jRes.room;
+              if (jRes.pendingApproval) {
+                state.route = 'rooms';
+                toast('Join request sent — waiting for host approval');
+              } else {
+                state.activeRoomId = targetRoom.id;
+                state.route = 'rooms';
+              }
+            } else {
+              state.route = 'rooms';
+            }
+          }
+        } else {
+          toast('That Baithak room has ended or was not found.');
+        }
+      } else if (linkPostId) {
+        state.route = 'home';
+        setTimeout(() => {
+          const card = document.querySelector(`.post-card[data-post-id="${CSS.escape(linkPostId)}"]`);
+          if (card) {
+            card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            card.style.outline = '2px solid var(--teal)';
+            setTimeout(() => { card.style.outline = ''; }, 2400);
+          }
+        }, 120);
+      }
+    }
+
     if (!Array.isArray(data?.posts)) {
       await loadPosts();
     } else {
       render();
     }
-    startFeedPolling();
+    if (state.route === 'rooms' && state.activeRoomId) {
+      await syncRoomState(state.activeRoomId, true);
+      startRoomPolling();
+    } else {
+      startFeedPolling();
+    }
     if (state.spotifyAuth && state.spotifyAuth.isPremium) {
       ensureSpotifySdkReady().catch(() => {});
     }
@@ -2200,6 +2290,9 @@
           </button>
           ${(p.track && !hasImages) ? `<button type="button" data-toggle-post-mute="${esc(p.id)}" title="${isMuted ? 'Unmute music' : 'Mute music'}" aria-label="${isMuted ? 'Unmute post music' : 'Mute post music'}">${speakerIconSvg(isMuted)}</button>` : ''}
           ${canDelete ? `<button type="button" class="delete-action" data-delete-post="${esc(p.id)}" title="Delete post" aria-label="Delete post"><svg class="action-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg></button>` : ''}
+          <button type="button" data-share-post="${esc(p.id)}" title="Copy post link" aria-label="Share post">
+            <svg class="action-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+          </button>
           <button type="button" class="save-action ${saved ? 'saved' : ''}" data-save-post="${esc(p.id)}" title="${t('nav_bookmarks', 'Bookmark')}" aria-label="Save">
             <svg class="action-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>
           </button>
@@ -2305,6 +2398,9 @@
             <span>${state.lang === 'en' ? 'اردو / EN' : 'EN / اردو'}</span>
           </button>
           <div style="display:flex;gap:6px">
+            <button type="button" class="icon-btn" id="shareAppBtn" title="Share Baithak">
+              <i data-lucide="share-2"></i>
+            </button>
             <button type="button" class="icon-btn" id="toggleThemeBtn" title="Switch Theme">
               <i data-lucide="${state.theme === 'dark' ? 'sun' : 'moon'}"></i>
             </button>
@@ -2331,6 +2427,9 @@
           <button type="button" class="search-clear-btn ${state.search ? '' : 'hidden'}" id="clearGlobalSearchBtn" title="Clear search">✕</button>
         </div>
         <div class="topbar-mobile-actions">
+          <button type="button" class="icon-btn topbar-theme-btn" id="shareAppTopBtn" title="Share Baithak" aria-label="Share Baithak">
+            <i data-lucide="share-2"></i>
+          </button>
           <button type="button" class="icon-btn topbar-notif-btn ${state.route === 'bookmarks' ? 'active' : ''}" data-route="bookmarks" title="${esc(t('nav_bookmarks', 'Bookmarks'))}" aria-label="Bookmarks">
             <i data-lucide="bookmark"></i>
           </button>
@@ -2677,6 +2776,7 @@
         </div>
       </div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <button type="button" class="btn btn-sm btn-outline" data-share-room="${esc(room.id)}" title="Copy room invite link">Share Room</button>
         ${isJoined
           ? `<button type="button" class="btn btn-sm btn-danger-outline" data-leave-room="${esc(room.id)}">${esc(t('leave_room', 'Leave Room'))}</button>`
           : `<button type="button" class="btn btn-sm btn-teal" data-join-room="${esc(room.id)}">${esc(t('join_room', 'Join Room'))}</button>`
@@ -5082,6 +5182,25 @@
       return;
     }
 
+    if (e.target.closest('#shareAppBtn, #shareAppTopBtn')) {
+      await copyShareLink(window.location.origin + '/', 'Baithak link');
+      return;
+    }
+
+    const shareRoomBtn = e.target.closest('[data-share-room]');
+    if (shareRoomBtn) {
+      const rId = shareRoomBtn.getAttribute('data-share-room');
+      await copyShareLink(window.location.origin + '/?room=' + encodeURIComponent(rId), 'Room link');
+      return;
+    }
+
+    const sharePostBtn = e.target.closest('[data-share-post]');
+    if (sharePostBtn) {
+      const pId = sharePostBtn.getAttribute('data-share-post');
+      await copyShareLink(window.location.origin + '/?post=' + encodeURIComponent(pId), 'Post link');
+      return;
+    }
+
     if (e.target.closest('#toggleThemeBtn, #toggleThemeTopBtn, #settingsThemeBtn')) {
       applyTheme(state.theme === 'dark' ? 'light' : 'dark');
       render();
@@ -5248,8 +5367,15 @@
       state.autoplayBlocked = false;
       if (state.route === 'rooms' && state.activeRoomId) {
         await syncRoomState(state.activeRoomId, true);
+        const room = state.rooms.find(r => r.id === state.activeRoomId);
+        if (room && room.playback && room.playback.isPlaying) {
+          resumeActivePlayer();
+        } else {
+          toast('Synced with room (paused by admin)');
+        }
+      } else {
+        resumeActivePlayer();
       }
-      resumeActivePlayer();
       return;
     }
 
@@ -5257,7 +5383,9 @@
       const room = state.rooms.find(r => r.id === state.activeRoomId);
       if (!room || !room.nowPlaying) return;
       const currentlyPlaying = room.playback ? !!room.playback.isPlaying : false;
-      const curPos = getActivePositionSec();
+      const curPos = (activeEngine && state.nowPlaying)
+        ? getActivePositionSec()
+        : Number(room.playback ? (room.playback.positionSec || 0) : 0);
       const res = await api('/api/social.php?action=room_playback', {
         method: 'POST',
         body: {
