@@ -119,7 +119,7 @@ html,body{
   margin:0;
   width:100%;
   max-width:100%;
-  overflow-x:hidden;
+  overflow-x:clip;
   background:var(--cream);
   background-image:
     radial-gradient(ellipse 65% 45% at 8% 0%, var(--teal-soft) 0%, transparent 60%),
@@ -149,7 +149,7 @@ img{max-width:100%;}
 .sidebar{
   width:258px; flex:0 0 258px;
   height:calc(100vh - 28px);
-  position:sticky; top:14px;
+  position:sticky; top:14px; align-self:flex-start;
   margin:14px 0;
   padding:18px 14px 16px;
   display:flex; flex-direction:column; gap:10px;
