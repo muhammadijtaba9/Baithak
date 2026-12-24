@@ -293,6 +293,12 @@ img{max-width:100%;}
   align-items:start;
 }
 .content-grid.single{grid-template-columns:minmax(0,1fr); max-width:100%; margin:0;}
+.right-rail{
+  position:sticky; top:96px;
+  max-height:calc(100vh - 110px);
+  overflow-y:auto; scrollbar-width:none;
+}
+.right-rail::-webkit-scrollbar{display:none;}
 
 .welcome-row{
   display:flex; justify-content:space-between; align-items:center; gap:16px;
@@ -717,6 +723,7 @@ html.modal-open,body.modal-open{overflow:hidden !important; overscroll-behavior:
   .topbar-mobile-actions{display:flex; margin-left:auto;}
   .topbar .search-wrap{flex:1 1 200px; min-width:0; padding:8px 13px;}
   .content-grid{grid-template-columns:minmax(0,1fr); gap:16px; padding:14px 0 calc(108px + env(safe-area-inset-bottom, 0px));}
+  .right-rail{position:static; max-height:none; overflow:visible;}
   .content-grid > *,.room-view > *,.messages-layout > *{min-width:0; max-width:100%;}
   .sidebar{display:none;}
   .welcome-row{flex-wrap:wrap; padding:16px;}
