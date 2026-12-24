@@ -256,6 +256,63 @@ if ($action === 'like_comment') {
     jsonOut(['ok' => true, 'commentId' => $commentId, 'liked' => $liked, 'likes' => $updatedLikes]);
 }
 
+if ($action === 'delete_comment') {
+    requirePost();
+    requireCsrf();
+    $postId = trim((string)($body['postId'] ?? ''));
+    $commentId = trim((string)($body['commentId'] ?? ''));
+    if ($postId === '' || $commentId === '') {
+        jsonOut(['ok' => false, 'error' => 'Post ID and Comment ID are required'], 422);
+    }
+    $post = $db->posts->findOne(['_id' => $postId]);
+    if (!$post) {
+        jsonOut(['ok' => false, 'error' => 'Post not found'], 404);
+    }
+    if (!canViewPostDoc($post, $uid, buildUserPrivacyIndex($db))) {
+        jsonOut(['ok' => false, 'error' => 'This post belongs to a private account.'], 403);
+    }
+
+    $comments = array_values((array)($post['comments'] ?? []));
+    $target = null;
+    foreach ($comments as $c) {
+        $ca = normalizeDoc($c);
+        if ((string)($ca['id'] ?? '') === $commentId) {
+            $target = $ca;
+            break;
+        }
+    }
+    if ($target === null) {
+        jsonOut(['ok' => false, 'error' => 'Comment not found'], 404);
+    }
+
+    $isCommentOwner = ((string)($target['userId'] ?? '') === $uid);
+    $isAdmin = (($user['role'] ?? '') === 'admin');
+    if (!$isCommentOwner && !$isAdmin) {
+        jsonOut(['ok' => false, 'error' => 'You can only delete your own comments.'], 403);
+    }
+
+    $remaining = [];
+    $deletedIds = [];
+    foreach ($comments as $c) {
+        $ca = normalizeDoc($c);
+        $cid = (string)($ca['id'] ?? '');
+        $pid = (string)($ca['parentId'] ?? '');
+        if ($cid === $commentId || $pid === $commentId) {
+            $deletedIds[] = $cid;
+        } else {
+            $remaining[] = $ca;
+        }
+    }
+
+    $db->posts->updateOne(['_id' => $postId], ['$set' => ['comments' => $remaining]]);
+    jsonOut([
+        'ok' => true,
+        'commentId' => $commentId,
+        'deletedIds' => $deletedIds,
+        'commentsCount' => count($remaining)
+    ]);
+}
+
 if ($action === 'delete') {
     requirePost();
     requireCsrf();

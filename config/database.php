@@ -104,6 +104,18 @@ class DB {
             self::seedIfEmpty($db);
             @file_put_contents($seedFlag, (string)time());
         }
+        $cleanFlag = $dir . '/db_cleaned_demo_v1.flag';
+        if (!file_exists($cleanFlag)) {
+            try {
+                if (!$db->meta->findOne(['_id' => 'cleanup_demo_v1'])) {
+                    self::cleanupDemoAccounts($db);
+                    $db->meta->insertOne(['_id' => 'cleanup_demo_v1', 'doneAt' => time()]);
+                }
+                @file_put_contents($cleanFlag, (string)time());
+            } catch (Throwable $e) {
+                // Ignore cleanup errors on transient read-only/offline states
+            }
+        }
         $idxFlag = $dir . '/db_indexes_v1.flag';
         if (!file_exists($idxFlag)) {
             try {
@@ -157,5 +169,21 @@ class DB {
                 'members' => []
             ]
         ]);
+    }
+
+    private static function cleanupDemoAccounts(object $db): void {
+        $demoUsers = ['u_demo', 'u_zoya', 'u_hamza', 'u_sana'];
+        foreach ($demoUsers as $du) {
+            $db->users->deleteOne(['_id' => $du]);
+            $db->users->updateMany([], ['$pull' => ['following' => $du]]);
+            $db->users->updateMany([], ['$pull' => ['followers' => $du]]);
+            $db->users->updateMany([], ['$pull' => ['followRequests' => $du]]);
+            $db->circles->updateMany([], ['$pull' => ['members' => $du]]);
+        }
+        foreach (['p_1', 'p_2'] as $dp) { $db->posts->deleteOne(['_id' => $dp]); }
+        foreach (['s_1', 's_2'] as $ds) { $db->stories->deleteOne(['_id' => $ds]); }
+        foreach (['r_1', 'r_2'] as $dr) { $db->rooms->deleteOne(['_id' => $dr]); }
+        foreach (['m_1', 'm_2'] as $dm) { $db->messages->deleteOne(['_id' => $dm]); }
+        foreach (['n_1', 'n_2'] as $dn) { $db->notifications->deleteOne(['_id' => $dn]); }
     }
 }

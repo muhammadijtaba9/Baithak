@@ -2192,6 +2192,7 @@
             const renderCommentRow = (c, isReply = false) => {
               const cLikes = Array.isArray(c.likes) ? c.likes : [];
               const cLiked = cLikes.includes(u.id);
+              const canDelComment = (c.userId && c.userId === u.id) || u.role === 'admin';
               return `
                 <div class="comment-row ${isReply ? 'comment-reply-row' : ''}" data-comment-id="${esc(c.id)}" ${c.parentId ? `data-parent-id="${esc(c.parentId)}"` : ''}>
                   <div class="bubble">
@@ -2201,6 +2202,7 @@
                     <div class="comment-actions-row">
                       <button type="button" class="comment-like-btn ${cLiked ? 'liked' : ''}" data-like-comment="${esc(c.id)}" data-post-id="${esc(p.id)}">${cLiked ? '♥' : '♡'} <span>${cLikes.length}</span></button>
                       <button type="button" class="comment-reply-btn" data-reply-comment="${esc(c.id)}" data-post-id="${esc(p.id)}" data-comment-author="${esc(c.userName || 'Member')}">Reply</button>
+                      ${canDelComment ? `<button type="button" class="comment-delete-btn" data-delete-comment="${esc(c.id)}" data-post-id="${esc(p.id)}">Delete</button>` : ''}
                     </div>
                   </div>
                 </div>
@@ -4806,6 +4808,48 @@
       return;
     }
 
+    const delCommentBtn = e.target.closest('[data-delete-comment]');
+    if (delCommentBtn && state.user) {
+      const commentId = delCommentBtn.getAttribute('data-delete-comment');
+      const postId = delCommentBtn.getAttribute('data-post-id');
+      const lockKey = `del_comment:${postId}:${commentId}`;
+      if (inFlightActions.has(lockKey)) return;
+      inFlightActions.add(lockKey);
+      delCommentBtn.disabled = true;
+      try {
+        const res = await api('/api/posts.php?action=delete_comment', {
+          method: 'POST',
+          body: { postId, commentId }
+        });
+        if (res.ok) {
+          const removedSet = new Set(Array.isArray(res.deletedIds) && res.deletedIds.length ? res.deletedIds : [commentId]);
+          const lists = [state.posts, state.savedPosts, state.searchResults.posts, state.viewingProfilePosts];
+          lists.forEach(arr => {
+            const p = (arr || []).find(x => x.id === postId);
+            if (p && Array.isArray(p.comments)) {
+              p.comments = p.comments.filter(c => !removedSet.has(c.id));
+            }
+          });
+          document.querySelectorAll(`.post-card[data-post-id="${CSS.escape(postId)}"] .comment-list`).forEach(listEl => {
+            removedSet.forEach(rid => {
+              listEl.querySelectorAll(`.comment-row[data-comment-id="${CSS.escape(rid)}"]`).forEach(n => n.remove());
+            });
+            if (!listEl.querySelector('.comment-row')) {
+              listEl.classList.add('empty');
+            }
+          });
+          updateSinglePostCardInPlace(postId);
+          toast('Comment deleted');
+        } else {
+          toast(res.error || 'Could not delete comment');
+        }
+      } finally {
+        inFlightActions.delete(lockKey);
+        delCommentBtn.disabled = false;
+      }
+      return;
+    }
+
     const cancelReplyBtn = e.target.closest('[data-cancel-reply]');
     if (cancelReplyBtn) {
       const postId = cancelReplyBtn.getAttribute('data-cancel-reply');
@@ -6349,6 +6393,7 @@
               <div class="comment-actions-row">
                 <button type="button" class="comment-like-btn" data-like-comment="${esc(res.comment.id)}" data-post-id="${esc(postId)}">♡ <span>0</span></button>
                 <button type="button" class="comment-reply-btn" data-reply-comment="${esc(res.comment.id)}" data-post-id="${esc(postId)}" data-comment-author="${esc(res.comment.userName || 'Member')}">Reply</button>
+                <button type="button" class="comment-delete-btn" data-delete-comment="${esc(res.comment.id)}" data-post-id="${esc(postId)}">Delete</button>
               </div>
             </div>
           `;
