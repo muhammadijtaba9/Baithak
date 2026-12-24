@@ -2265,6 +2265,7 @@
                   <strong>${esc(p.authorName)}</strong>
                 </button>
               ` : `<strong>${esc(p.authorName)}</strong>`}
+              ${p.anonymous ? `<span class="privacy-pill" style="font-size:10.5px;padding:2px 8px">🕶️ Anonymous${p.isMine ? ' • You' : ''}</span>` : ''}
               ${p.verified ? '<span style="color:var(--teal);font-size:12px">✔</span>' : ''}
               <span class="mood-chip">${esc(p.mood || 'Chill')}</span>
             </div>
@@ -3800,6 +3801,10 @@
                 </select>
                 <label class="btn btn-sm btn-outline" style="cursor:pointer" id="postPhotoLabel">
                   📷 Photo <input type="file" id="postImageFile" accept="image/*" class="hidden">
+                </label>
+                <label class="btn btn-sm btn-outline" style="cursor:pointer;display:inline-flex;align-items:center;gap:6px" title="Hide your name, handle, and profile on this post">
+                  <input type="checkbox" id="postAnonymousCheck" style="accent-color:var(--teal);width:15px;height:15px;margin:0;cursor:pointer">
+                  <span>🕶️ Post Anonymously</span>
                 </label>
               </div>
               <div id="selectedPhotoWrap"></div>
@@ -5865,6 +5870,7 @@
         const text = document.getElementById('postTextInput')?.value || '';
         const mood = document.getElementById('postMoodSelect')?.value || 'Chill';
         const circle = document.getElementById('postCircleSelect')?.value || 'General Baithak';
+        const anonymous = !!document.getElementById('postAnonymousCheck')?.checked;
         const fileInput = document.getElementById('postImageFile');
       isSubmittingAction = true;
       if (btn) btn.disabled = true;
@@ -5917,7 +5923,8 @@
             track: trackToPost,
             images,
             imageRatio: 'auto',
-            imageFocus: 'center'
+            imageFocus: 'center',
+            anonymous
           }
         });
         if (res.ok) {
