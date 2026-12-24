@@ -200,6 +200,7 @@ if ($action === 'comment') {
         'userId' => $uid,
         'userName' => $user['name'] ?? 'Member',
         'text' => mb_substr($text, 0, 1000),
+        'likes' => [],
         'time' => 'Just now',
         'createdAt' => gmdate('c')
     ];
@@ -209,6 +210,50 @@ if ($action === 'comment') {
     }
     $db->posts->updateOne(['_id' => $postId], ['$push' => ['comments' => $comment]]);
     jsonOut(['ok' => true, 'comment' => $comment]);
+}
+
+if ($action === 'like_comment') {
+    requirePost();
+    requireCsrf();
+    $postId = trim((string)($body['postId'] ?? ''));
+    $commentId = trim((string)($body['commentId'] ?? ''));
+    if ($postId === '' || $commentId === '') {
+        jsonOut(['ok' => false, 'error' => 'Post ID and Comment ID are required'], 422);
+    }
+    $post = $db->posts->findOne(['_id' => $postId]);
+    if (!$post) {
+        jsonOut(['ok' => false, 'error' => 'Post not found'], 404);
+    }
+    if (!canViewPostDoc($post, $uid, buildUserPrivacyIndex($db))) {
+        jsonOut(['ok' => false, 'error' => 'This post belongs to a private account.'], 403);
+    }
+    $comments = array_values((array)($post['comments'] ?? []));
+    $found = false;
+    $updatedLikes = [];
+    $liked = false;
+    foreach ($comments as $i => $c) {
+        $ca = normalizeDoc($c);
+        if ((string)($ca['id'] ?? '') === $commentId) {
+            $likes = array_values((array)($ca['likes'] ?? []));
+            if (in_array($uid, $likes, true)) {
+                $likes = array_values(array_filter($likes, fn($x) => $x !== $uid));
+                $liked = false;
+            } else {
+                $likes[] = $uid;
+                $liked = true;
+            }
+            $ca['likes'] = $likes;
+            $comments[$i] = $ca;
+            $updatedLikes = $likes;
+            $found = true;
+            break;
+        }
+    }
+    if (!$found) {
+        jsonOut(['ok' => false, 'error' => 'Comment not found'], 404);
+    }
+    $db->posts->updateOne(['_id' => $postId], ['$set' => ['comments' => $comments]]);
+    jsonOut(['ok' => true, 'commentId' => $commentId, 'liked' => $liked, 'likes' => $updatedLikes]);
 }
 
 if ($action === 'delete') {

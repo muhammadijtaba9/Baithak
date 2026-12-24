@@ -392,8 +392,8 @@ img{max-width:100%;}
 .post-tags span:hover{background:var(--saffron); color:#111A1B;}
 .post-media-stage{position:relative; width:100%; margin-bottom:12px;}
 .post-media-stage .post-images{margin-bottom:0;}
-.post-images{display:flex; flex-direction:column; gap:8px; align-items:center; border-radius:14px; overflow:hidden; margin-bottom:12px;}
-.post-images img{max-width:100%; width:auto; height:auto; max-height:580px; border-radius:14px; display:block;}
+.post-images{display:flex; flex-direction:column; gap:8px; width:100%; border-radius:14px; overflow:hidden; margin-bottom:12px;}
+.post-images img{width:100%; aspect-ratio:16 / 10; height:auto; max-height:420px; object-fit:cover; border-radius:14px; display:block; background:var(--cream);}
 .post-audio-mute-btn{
   position:absolute; right:12px; bottom:12px; z-index:3;
   width:34px; height:34px; border-radius:50%;
@@ -465,7 +465,7 @@ img{max-width:100%;}
 /* Modals */
 html.modal-open,body.modal-open{overflow:hidden !important; overscroll-behavior:none;}
 .modal-backdrop{position:fixed; inset:0; z-index:100; display:grid; place-items:center; padding:16px; background:rgba(17,26,27,.6); backdrop-filter:blur(12px); overscroll-behavior:contain;}
-.modal{width:min(540px,100%); max-height:88vh; overflow-y:auto; overscroll-behavior:contain; background:var(--paper); border:1px solid var(--line-strong); border-radius:var(--radius-lg); padding:24px; box-shadow:var(--shadow-lg); animation:modalPop .24s var(--ease-spring);}
+.modal{width:min(540px,100%); max-height:88vh; overflow-y:auto; overscroll-behavior:contain; background:var(--paper); border:1px solid var(--line-strong); border-radius:var(--radius-lg); padding:24px; box-shadow:var(--shadow-lg);}
 .modal-head{display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;}
 .modal-head h2{margin:0; font-family:'Playfair Display',serif; font-size:22px;}
 .field{margin-bottom:14px;}
@@ -688,8 +688,10 @@ html.modal-open,body.modal-open{overflow:hidden !important; overscroll-behavior:
 .chat-msg.mine .dm-like-pill svg{color:#fde047;}
 .dm-forwarded-tag{font-size:10.5px; opacity:.75; font-style:italic; margin-bottom:3px;}
 .comment-reply-row{margin-left:22px; padding-left:10px; border-left:2px solid var(--line-strong);}
-.comment-reply-btn{font-size:11px; font-weight:700; color:var(--muted); margin-top:4px; padding:0; display:inline-block;}
-.comment-reply-btn:hover{color:var(--teal);}
+.comment-actions-row{display:flex; align-items:center; gap:12px; margin-top:4px;}
+.comment-like-btn,.comment-reply-btn{font-size:11px; font-weight:700; color:var(--muted); padding:0; display:inline-flex; align-items:center; gap:4px;}
+.comment-like-btn:hover,.comment-reply-btn:hover{color:var(--teal);}
+.comment-like-btn.liked{color:var(--saffron-ink);}
 .comment-replying-bar{
   display:flex; align-items:center; justify-content:space-between; gap:8px;
   font-size:11.5px; font-weight:700; color:var(--teal);
@@ -786,6 +788,6 @@ window.__spotifySdkReady = false;
 window.onSpotifyWebPlaybackSDKReady = function () { window.__spotifySdkReady = true; };
 </script>
 <script src="https://sdk.scdn.co/spotify-player.js" async></script>
-<script src="/assets/js/app.js?v=23" defer></script>
+<script src="/assets/js/app.js?v=24" defer></script>
 </body>
 </html>

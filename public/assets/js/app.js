@@ -71,7 +71,8 @@
     emailChangeDelivery: '',
     emailChangeError: '',
     csrfToken: '',
-    spotifyAuth: { connected: false, isPremium: false, product: '', displayName: '', redirectUri: '' }
+    spotifyAuth: { connected: false, isPremium: false, product: '', displayName: '', redirectUri: '' },
+    expandedComments: new Set()
   };
 
   let spotifyAbort = null;
@@ -2163,7 +2164,6 @@
             ${p.track ? `<button type="button" class="post-audio-mute-btn" data-toggle-post-mute="${esc(p.id)}" title="${isMuted ? 'Unmute music' : 'Mute music'}" aria-label="${isMuted ? 'Unmute post music' : 'Mute post music'}">${speakerIconSvg(isMuted)}</button>` : ''}
           </div>
         ` : ''}
-        ${p.track ? renderTrackCard(p.track, false, p.id) : ''}
         ${(p.tags && p.tags.length) ? `<div class="post-tags">${p.tags.map(t => `<span data-tag="${esc(t)}">#${esc(t)}</span>`).join('')}</div>` : ''}
         <div class="post-actions">
           <button type="button" class="${liked ? 'action-liked' : ''}" data-like-post="${esc(p.id)}" aria-label="Like">
@@ -2174,12 +2174,13 @@
             <svg class="action-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg>
             <span>${(p.comments || []).length}</span>
           </button>
+          ${(p.track && !hasImages) ? `<button type="button" data-toggle-post-mute="${esc(p.id)}" title="${isMuted ? 'Unmute music' : 'Mute music'}" aria-label="${isMuted ? 'Unmute post music' : 'Mute post music'}">${speakerIconSvg(isMuted)}</button>` : ''}
           ${canDelete ? `<button type="button" class="delete-action" data-delete-post="${esc(p.id)}" title="Delete post" aria-label="Delete post"><svg class="action-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg></button>` : ''}
           <button type="button" class="save-action ${saved ? 'saved' : ''}" data-save-post="${esc(p.id)}" title="${t('nav_bookmarks', 'Bookmark')}" aria-label="Save">
             <svg class="action-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>
           </button>
         </div>
-        <div class="comment-list ${(p.comments || []).length === 0 ? 'empty' : ''}">
+        <div class="comment-list ${(p.comments || []).length === 0 ? 'empty' : ''} ${state.expandedComments.has(p.id) ? '' : 'hidden'}">
           ${(() => {
             const allComments = Array.isArray(p.comments) ? p.comments : [];
             const topLevel = allComments.filter(c => !c.parentId);
@@ -2188,17 +2189,23 @@
               if (!repliesByParent.has(r.parentId)) repliesByParent.set(r.parentId, []);
               repliesByParent.get(r.parentId).push(r);
             });
-            const renderCommentRow = (c, isReply = false) => `
-              <div class="comment-row ${isReply ? 'comment-reply-row' : ''}">
-                <div class="bubble">
-                  ${c.userId ? `<button type="button" class="author-link" data-view-user="${esc(c.userId)}"><strong>${esc(c.userName)}</strong></button>` : `<strong>${esc(c.userName)}</strong>`}
-                  ${isReply && c.replyToName ? `<span style="color:var(--teal);font-size:11px;font-weight:700"> ↪ @${esc(c.replyToName)}</span>` : ''}
-                  <span style="color:var(--muted);font-size:11px"> ${esc(formatLocalTime(c.createdAt, c.time))}</span>
-                  <p style="margin:3px 0 0">${esc(c.text)}</p>
-                  <button type="button" class="comment-reply-btn" data-reply-comment="${esc(c.id)}" data-post-id="${esc(p.id)}" data-comment-author="${esc(c.userName || 'Member')}">Reply</button>
+            const renderCommentRow = (c, isReply = false) => {
+              const cLikes = Array.isArray(c.likes) ? c.likes : [];
+              const cLiked = cLikes.includes(u.id);
+              return `
+                <div class="comment-row ${isReply ? 'comment-reply-row' : ''}" data-comment-id="${esc(c.id)}" ${c.parentId ? `data-parent-id="${esc(c.parentId)}"` : ''}>
+                  <div class="bubble">
+                    ${c.userId ? `<button type="button" class="author-link" data-view-user="${esc(c.userId)}"><strong>${esc(c.userName)}</strong></button>` : `<strong>${esc(c.userName)}</strong>`}
+                    <span style="color:var(--muted);font-size:11px"> ${esc(formatLocalTime(c.createdAt, c.time))}</span>
+                    <p style="margin:3px 0 0">${esc(c.text)}</p>
+                    <div class="comment-actions-row">
+                      <button type="button" class="comment-like-btn ${cLiked ? 'liked' : ''}" data-like-comment="${esc(c.id)}" data-post-id="${esc(p.id)}">${cLiked ? '♥' : '♡'} <span>${cLikes.length}</span></button>
+                      <button type="button" class="comment-reply-btn" data-reply-comment="${esc(c.id)}" data-post-id="${esc(p.id)}" data-comment-author="${esc(c.userName || 'Member')}">Reply</button>
+                    </div>
+                  </div>
                 </div>
-              </div>
-            `;
+              `;
+            };
             return topLevel.map(c => {
               const kids = repliesByParent.get(c.id) || [];
               return renderCommentRow(c, false) + kids.map(r => renderCommentRow(r, true)).join('');
@@ -2382,7 +2389,11 @@
       const idx = state.stories.findIndex(x => x.id === storyId);
       if (idx >= 0) state.stories[idx] = res.story;
       if (state.modal === 'view_story' && state.viewingStoryId === storyId) {
-        renderModal();
+        const viewersBtn = document.querySelector('#toggleStoryViewersBtn span');
+        if (viewersBtn && Array.isArray(res.story.seenBy)) {
+          const cnt = res.story.seenBy.length;
+          viewersBtn.textContent = `${cnt} ${cnt === 1 ? 'view' : 'views'}`;
+        }
       }
     } else if (res.expired) {
       state.stories = state.stories.filter(x => x.id !== storyId);
@@ -3140,8 +3151,8 @@
               <div class="chat-log" id="dmChatLog">
                 ${renderDmChatLogHtml()}
               </div>
-              <form class="chat-compose" id="dmForm">
-                <input type="text" id="dmInput" placeholder="Message ${esc(activePeer.name.split(' ')[0])}…" required>
+              <form class="chat-compose" id="dmForm" autocomplete="off">
+                <input type="text" id="dmInput" name="baithak_dm_msg" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-autocomplete="none" placeholder="Message ${esc(activePeer.name.split(' ')[0])}…" required>
                 <button class="btn btn-sm btn-teal" type="submit">Send</button>
               </form>
             ` : `
@@ -4716,6 +4727,9 @@
       const commentId = replyCommentBtn.getAttribute('data-reply-comment');
       const author = replyCommentBtn.getAttribute('data-comment-author') || 'Member';
       const card = replyCommentBtn.closest('.post-card');
+      state.expandedComments.add(postId);
+      const cList = card ? card.querySelector('.comment-list') : null;
+      if (cList) cList.classList.remove('hidden');
       const form = card ? card.querySelector(`[data-comment-form="${CSS.escape(postId)}"]`) : null;
       const bar = card ? card.querySelector(`[data-replying-bar="${CSS.escape(postId)}"]`) : null;
       if (form && bar) {
@@ -4729,6 +4743,65 @@
           inp.placeholder = `Reply to ${author}…`;
           inp.focus();
         }
+      }
+      return;
+    }
+
+    const likeCommentBtn = e.target.closest('[data-like-comment]');
+    if (likeCommentBtn && state.user) {
+      const commentId = likeCommentBtn.getAttribute('data-like-comment');
+      const postId = likeCommentBtn.getAttribute('data-post-id');
+      const lockKey = `like_comment:${postId}:${commentId}`;
+      if (inFlightActions.has(lockKey)) return;
+      inFlightActions.add(lockKey);
+      const uid = state.user.id;
+      const lists = [state.posts, state.savedPosts, state.searchResults.posts, state.viewingProfilePosts];
+      const updateCommentLikeUi = (likesArr) => {
+        const likedNow = likesArr.includes(uid);
+        document.querySelectorAll(`[data-like-comment="${CSS.escape(commentId)}"][data-post-id="${CSS.escape(postId)}"]`).forEach(btn => {
+          btn.classList.toggle('liked', likedNow);
+          btn.innerHTML = `${likedNow ? '♥' : '♡'} <span>${likesArr.length}</span>`;
+        });
+      };
+      try {
+        const targetPost = lists.map(a => (a || []).find(x => x.id === postId)).find(Boolean);
+        const targetComment = targetPost && Array.isArray(targetPost.comments)
+          ? targetPost.comments.find(c => c.id === commentId)
+          : null;
+        const prevLikes = targetComment ? [...(targetComment.likes || [])] : null;
+        if (targetComment) {
+          const idx = prevLikes.indexOf(uid);
+          const nextLikes = [...prevLikes];
+          if (idx >= 0) nextLikes.splice(idx, 1);
+          else nextLikes.push(uid);
+          lists.forEach(arr => {
+            const p = (arr || []).find(x => x.id === postId);
+            const c = p && Array.isArray(p.comments) ? p.comments.find(cm => cm.id === commentId) : null;
+            if (c) c.likes = nextLikes;
+          });
+          updateCommentLikeUi(nextLikes);
+        }
+        const res = await api('/api/posts.php?action=like_comment', {
+          method: 'POST',
+          body: { postId, commentId }
+        });
+        if (res.ok && Array.isArray(res.likes)) {
+          lists.forEach(arr => {
+            const p = (arr || []).find(x => x.id === postId);
+            const c = p && Array.isArray(p.comments) ? p.comments.find(cm => cm.id === commentId) : null;
+            if (c) c.likes = res.likes;
+          });
+          updateCommentLikeUi(res.likes);
+        } else if (prevLikes) {
+          lists.forEach(arr => {
+            const p = (arr || []).find(x => x.id === postId);
+            const c = p && Array.isArray(p.comments) ? p.comments.find(cm => cm.id === commentId) : null;
+            if (c) c.likes = prevLikes;
+          });
+          updateCommentLikeUi(prevLikes);
+        }
+      } finally {
+        inFlightActions.delete(lockKey);
       }
       return;
     }
@@ -5389,12 +5462,19 @@
       const storyId = likeStoryBtn.getAttribute('data-like-story');
       const uId = state.user.id;
       const s = state.stories.find(x => x.id === storyId);
+      const updateStoryLikeUi = (likesArr) => {
+        const likedNow = likesArr.includes(uId);
+        document.querySelectorAll(`[data-like-story="${CSS.escape(storyId)}"]`).forEach(btn => {
+          btn.classList.toggle('liked', likedNow);
+          btn.innerHTML = `${likedNow ? '♥' : '♡'} <span>${likesArr.length}</span>`;
+        });
+      };
       if (s) {
         s.likes = Array.isArray(s.likes) ? [...s.likes] : [];
         const lIdx = s.likes.indexOf(uId);
         if (lIdx >= 0) s.likes.splice(lIdx, 1);
         else s.likes.push(uId);
-        renderModal();
+        updateStoryLikeUi(s.likes);
       }
       const res = await api('/api/social.php?action=like_story', {
         method: 'POST',
@@ -5403,7 +5483,7 @@
       if (res.ok && res.story) {
         const idx = state.stories.findIndex(x => x.id === storyId);
         if (idx >= 0) state.stories[idx] = res.story;
-        if (state.modal === 'view_story' && state.viewingStoryId === storyId) renderModal();
+        updateStoryLikeUi(Array.isArray(res.story.likes) ? res.story.likes : []);
       }
       return;
     }
@@ -5797,10 +5877,19 @@
     if (focusCommentBtn) {
       const postId = focusCommentBtn.getAttribute('data-focus-comment');
       const card = focusCommentBtn.closest('.post-card') || document.querySelector(`.post-card[data-post-id="${CSS.escape(postId)}"]`);
-      const input = card ? card.querySelector('.comment-input-row input') : null;
-      if (input) {
-        input.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        input.focus();
+      const list = card ? card.querySelector('.comment-list') : null;
+      const isExpanded = state.expandedComments.has(postId);
+      if (isExpanded) {
+        state.expandedComments.delete(postId);
+        if (list) list.classList.add('hidden');
+      } else {
+        state.expandedComments.add(postId);
+        if (list) list.classList.remove('hidden');
+        const input = card ? card.querySelector('.comment-input-row input') : null;
+        if (input) {
+          input.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          input.focus();
+        }
       }
       return;
     }
@@ -6240,25 +6329,39 @@
         delete commentForm.dataset.replyParentId;
         delete commentForm.dataset.replyAuthor;
         input.placeholder = t('reply_placeholder', 'Write a thoughtful reply…');
+        state.expandedComments.add(postId);
         const list = commentForm.closest('.comment-list');
         if (list) {
+          list.classList.remove('hidden');
           const bar = list.querySelector(`[data-replying-bar="${CSS.escape(postId)}"]`);
           if (bar) bar.classList.add('hidden');
           list.classList.remove('empty');
           const row = document.createElement('div');
           const isReply = !!res.comment.parentId;
           row.className = `comment-row ${isReply ? 'comment-reply-row' : ''}`;
+          row.setAttribute('data-comment-id', res.comment.id || '');
+          if (isReply) row.setAttribute('data-parent-id', res.comment.parentId);
           row.innerHTML = `
             <div class="bubble">
               ${res.comment.userId ? `<button type="button" class="author-link" data-view-user="${esc(res.comment.userId)}"><strong>${esc(res.comment.userName)}</strong></button>` : `<strong>${esc(res.comment.userName)}</strong>`}
-              ${isReply && res.comment.replyToName ? `<span style="color:var(--teal);font-size:11px;font-weight:700"> ↪ @${esc(res.comment.replyToName)}</span>` : ''}
               <span style="color:var(--muted);font-size:11px"> ${esc(res.comment.time)}</span>
               <p style="margin:3px 0 0">${esc(res.comment.text)}</p>
-              <button type="button" class="comment-reply-btn" data-reply-comment="${esc(res.comment.id)}" data-post-id="${esc(postId)}" data-comment-author="${esc(res.comment.userName || 'Member')}">Reply</button>
+              <div class="comment-actions-row">
+                <button type="button" class="comment-like-btn" data-like-comment="${esc(res.comment.id)}" data-post-id="${esc(postId)}">♡ <span>0</span></button>
+                <button type="button" class="comment-reply-btn" data-reply-comment="${esc(res.comment.id)}" data-post-id="${esc(postId)}" data-comment-author="${esc(res.comment.userName || 'Member')}">Reply</button>
+              </div>
             </div>
           `;
           if (isReply) {
-            render();
+            const parentRow = list.querySelector(`.comment-row[data-comment-id="${CSS.escape(res.comment.parentId)}"]`);
+            const existingReplies = list.querySelectorAll(`.comment-row[data-parent-id="${CSS.escape(res.comment.parentId)}"]`);
+            const afterNode = existingReplies.length ? existingReplies[existingReplies.length - 1] : parentRow;
+            if (afterNode && afterNode.parentNode === list) {
+              list.insertBefore(row, afterNode.nextSibling);
+            } else {
+              list.insertBefore(row, bar || commentForm);
+            }
+            updateSinglePostCardInPlace(postId);
           } else {
             const insertAnchor = bar || commentForm;
             list.insertBefore(row, insertAnchor);
@@ -6422,10 +6525,32 @@
         });
         if (res.ok) {
           state.modal = null;
+          closeActiveModal();
           if (res.story) state.stories.unshift(res.story);
           lastFeedSig = buildFeedSig(state.posts, state.stories, state.notifications);
           toast('Story shared for 24 hours!');
-          render();
+          const storiesRow = document.querySelector('.stories-row');
+          if (storiesRow && res.story) {
+            const st = res.story;
+            const item = document.createElement('div');
+            item.className = 'story-item';
+            item.setAttribute('data-view-story', st.id);
+            item.innerHTML = `
+              <div class="story-ring">
+                <span class="init" style="background:${esc(st.userColor || '#0E8A8C')}">${esc((st.userName || 'S')[0])}</span>
+                <b></b>
+              </div>
+              <span>${esc(st.userName)}</span>
+            `;
+            const addTrigger = document.getElementById('addStoryTrigger');
+            if (addTrigger && addTrigger.nextSibling) {
+              storiesRow.insertBefore(item, addTrigger.nextSibling);
+            } else {
+              storiesRow.appendChild(item);
+            }
+          } else {
+            render();
+          }
         } else {
           toast(res.error || 'Could not share story');
         }
@@ -6437,23 +6562,49 @@
     }
 
     if (e.target.id === 'replyStoryForm') {
+      if (e.target.dataset.submitting === '1') return;
       const storyId = e.target.getAttribute('data-story-id');
       const input = document.getElementById('storyReplyInput');
       const text = input ? input.value.trim() : '';
       if (!storyId || !text) return;
-      const res = await api('/api/social.php?action=reply_story', {
-        method: 'POST',
-        body: { storyId, text }
-      });
-      if (res.ok && res.story) {
-        const idx = state.stories.findIndex(x => x.id === storyId);
-        if (idx >= 0) state.stories[idx] = res.story;
-        toast('Reply sent!');
-        renderModal();
-        const repliesEl = document.getElementById('storyRepliesList');
-        if (repliesEl) repliesEl.scrollTop = repliesEl.scrollHeight;
-      } else {
-        toast(res.error || 'Could not send story reply');
+      e.target.dataset.submitting = '1';
+      try {
+        const res = await api('/api/social.php?action=reply_story', {
+          method: 'POST',
+          body: { storyId, text }
+        });
+        if (res.ok && res.story) {
+          const idx = state.stories.findIndex(x => x.id === storyId);
+          if (idx >= 0) state.stories[idx] = res.story;
+          if (input) input.value = '';
+          const repliesEl = document.getElementById('storyRepliesList');
+          const repliesArr = Array.isArray(res.story.replies) ? res.story.replies : [];
+          if (repliesEl) {
+            const latest = repliesArr[repliesArr.length - 1];
+            if (latest) {
+              const row = document.createElement('div');
+              row.className = 'comment-row';
+              row.style.padding = '3px 0';
+              row.innerHTML = `
+                <div class="bubble">
+                  ${latest.userId ? `<button type="button" class="author-link" data-view-user="${esc(latest.userId)}"><strong>${esc(latest.userName)}</strong></button>` : `<strong>${esc(latest.userName)}</strong>`}
+                  <span style="color:var(--muted);font-size:10.5px">${esc(formatLocalTime(latest.createdAt, latest.time))}</span>
+                  <p style="margin:2px 0 0">${esc(latest.text)}</p>
+                </div>
+              `;
+              repliesEl.appendChild(row);
+              repliesEl.scrollTop = repliesEl.scrollHeight;
+            }
+          }
+          const countEl = document.querySelector('.story-actions-bar span.story-action-btn span');
+          if (countEl) countEl.textContent = String(repliesArr.length);
+          if (input) input.focus();
+          toast('Reply sent!');
+        } else {
+          toast(res.error || 'Could not send story reply');
+        }
+      } finally {
+        delete e.target.dataset.submitting;
       }
       return;
     }

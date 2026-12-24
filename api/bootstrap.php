@@ -465,7 +465,12 @@ function formatPostForViewer(array|object $doc, string $viewerId): array {
     $p['imageRatio'] = normalizePostImageRatio((string)($p['imageRatio'] ?? 'auto'));
     $p['imageFocus'] = normalizePostImageFocus((string)($p['imageFocus'] ?? 'center'));
     $p['authorAvatarRatio'] = $isAnon ? 'circle' : normalizeAvatarRatio((string)($p['authorAvatarRatio'] ?? 'circle'));
-    $p['comments'] = array_values((array)($p['comments'] ?? []));
+    $rawComments = array_values((array)($p['comments'] ?? []));
+    $p['comments'] = array_map(function ($c): array {
+        $ca = normalizeDoc($c);
+        $ca['likes'] = array_values((array)($ca['likes'] ?? []));
+        return $ca;
+    }, $rawComments);
     $p['track'] = normalizeTrack($p['track'] ?? null);
     return $p;
 }

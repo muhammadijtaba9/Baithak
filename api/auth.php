@@ -167,7 +167,7 @@ if ($action === 'verify_email') {
         'role' => 'member',
         'isPrivate' => false,
         'followers' => [],
-        'following' => ['u_demo'],
+        'following' => [],
         'followRequests' => [],
         'createdAt' => new MongoDB\BSON\UTCDateTime()
     ];
