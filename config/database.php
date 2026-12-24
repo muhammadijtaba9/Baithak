@@ -116,6 +116,20 @@ class DB {
                 // Ignore cleanup errors on transient read-only/offline states
             }
         }
+        $verifyFlag = $dir . '/db_verified_v1.flag';
+        if (!file_exists($verifyFlag)) {
+            try {
+                if (!$db->meta->findOne(['_id' => 'verify_4_users_v1'])) {
+                    $handles = ['@ijtaba', '@humaira', '@x1hzz', '@arhm'];
+                    $db->users->updateMany(['handle' => ['$in' => $handles]], ['$set' => ['verified' => true]]);
+                    $db->posts->updateMany(['authorHandle' => ['$in' => $handles], 'anonymous' => ['$ne' => true]], ['$set' => ['verified' => true]]);
+                    $db->meta->insertOne(['_id' => 'verify_4_users_v1', 'doneAt' => time()]);
+                }
+                @file_put_contents($verifyFlag, (string)time());
+            } catch (Throwable $e) {
+                // Ignore migration errors on transient read-only/offline states
+            }
+        }
         $idxFlag = $dir . '/db_indexes_v1.flag';
         if (!file_exists($idxFlag)) {
             try {

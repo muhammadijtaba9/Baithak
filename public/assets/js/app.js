@@ -77,6 +77,18 @@
 
   let spotifyAbort = null;
   let pendingDeepLink = null;
+  const VERIFIED_HANDLES = new Set(['ijtaba', 'humaira', 'x1hzz', 'arhm']);
+
+  function isVerifiedEntity(obj) {
+    if (!obj || obj.anonymous) return false;
+    if (obj.verified) return true;
+    const h = String(obj.handle || obj.authorHandle || '').trim().replace(/^@+/, '').toLowerCase();
+    return VERIFIED_HANDLES.has(h);
+  }
+
+  function blueTickHtml(size = 15) {
+    return `<svg class="verified-blue-tick" viewBox="0 0 24 24" width="${size}" height="${size}" aria-label="Verified" title="Verified account" style="display:inline-block;vertical-align:-2px;flex:0 0 auto"><circle cx="12" cy="12" r="10" fill="#1D9BF0"/><path d="M8.5 12.3l2.3 2.3 4.8-5" fill="none" stroke="#FFFFFF" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  }
 
   async function copyShareLink(url, label = 'Link') {
     const shareUrl = String(url || window.location.origin);
@@ -2266,7 +2278,7 @@
                 </button>
               ` : `<strong>${esc(p.authorName)}</strong>`}
               ${p.anonymous ? `<span class="privacy-pill" style="font-size:10.5px;padding:2px 8px">🕶️ Anonymous${p.isMine ? ' • You' : ''}</span>` : ''}
-              ${p.verified ? '<span style="color:var(--teal);font-size:12px">✔</span>' : ''}
+              ${isVerifiedEntity(p) ? blueTickHtml(15) : ''}
               <span class="mood-chip">${esc(p.mood || 'Chill')}</span>
             </div>
             <span class="meta">${esc(p.authorHandle)} • ${esc(p.circle || 'General')}${p.createdAt ? ' • ' + esc(formatLocalThreadTime(p.createdAt)) : ''}</span>
@@ -2378,7 +2390,7 @@
         <button type="button" class="profile-mini" data-route="profile" id="sidebarProfileMini">
           ${avatarHtml(u.name, u.color, 40, u.avatar, u.avatarRatio)}
           <div class="grow">
-            <strong>${esc(u.name)}</strong>
+            <strong style="display:flex;align-items:center;gap:5px">${esc(u.name)} ${isVerifiedEntity(u) ? blueTickHtml(14) : ''}</strong>
             <span>${esc(u.handle)}</span>
           </div>
         </button>
@@ -2662,7 +2674,7 @@
                   <button type="button" class="user-result-card" data-view-user="${esc(person.id)}" style="width:100%;text-align:left">
                     ${avatarHtml(person.name, person.color, 40, resolveAvatar(person.id, person.avatar), resolveAvatarRatio(person.id, person.avatarRatio))}
                     <div style="flex:1;min-width:0">
-                      <strong style="display:flex;align-items:center;gap:6px;font-size:14px">${esc(person.name)} ${person.verified ? '<span style="color:var(--teal);font-size:12px">✔</span>' : ''} ${person.isPrivate ? '<span class="privacy-pill">🔒 Private</span>' : ''}</strong>
+                      <strong style="display:flex;align-items:center;gap:6px;font-size:14px">${esc(person.name)} ${isVerifiedEntity(person) ? blueTickHtml(15) : ''} ${person.isPrivate ? '<span class="privacy-pill">🔒 Private</span>' : ''}</strong>
                       <span style="display:block;font-size:12px;color:var(--muted)">${esc(person.handle)}${person.bio ? ' • ' + esc(person.bio) : ''}</span>
                     </div>
                     <span class="small-link">View Profile</span>
@@ -2724,7 +2736,7 @@
             <div style="display:flex;align-items:center;gap:16px;min-width:0">
               ${avatarHtml(pUser.name, pUser.color, 72, resolveAvatar(pUser.id, pUser.avatar), resolveAvatarRatio(pUser.id, pUser.avatarRatio))}
               <div style="min-width:0">
-                <h2 style="margin:0;display:flex;align-items:center;gap:8px;flex-wrap:wrap">${esc(pUser.name)} ${pUser.verified ? '<span style="color:var(--teal);font-size:15px">✔</span>' : ''} ${pUser.isPrivate ? '<span class="privacy-pill">🔒 Private</span>' : '<span class="privacy-pill public">🌐 Public</span>'}</h2>
+                <h2 style="margin:0;display:flex;align-items:center;gap:8px;flex-wrap:wrap">${esc(pUser.name)} ${isVerifiedEntity(pUser) ? blueTickHtml(18) : ''} ${pUser.isPrivate ? '<span class="privacy-pill">🔒 Private</span>' : '<span class="privacy-pill public">🌐 Public</span>'}</h2>
                 <div style="color:var(--muted);font-size:13px">${esc(pUser.handle)}</div>
                 <div class="profile-stats">
                   <span><b>${posts.length}</b> Posts</span>
@@ -3104,7 +3116,7 @@
           <button type="button" class="author-link" data-view-user="${esc(activePeer.id)}" title="View profile" style="min-width:0">
             ${avatarHtml(activePeer.name, activePeer.color, 34, resolveAvatar(activePeer.id, activePeer.avatar), resolveAvatarRatio(activePeer.id, activePeer.avatarRatio))}
             <div style="min-width:0">
-              <strong style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(activePeer.name)}</strong>
+              <strong style="display:flex;align-items:center;gap:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(activePeer.name)} ${isVerifiedEntity(activePeer) ? blueTickHtml(14) : ''}</strong>
               <span style="display:block;font-size:11px;color:var(--muted);font-weight:500">${esc(activePeer.handle || '')}</span>
             </div>
           </button>
@@ -3181,7 +3193,7 @@
             ${avatarHtml(p.name, p.color, 44, resolveAvatar(p.id, p.avatar), resolveAvatarRatio(p.id, p.avatarRatio))}
             <div class="thread-meta">
               <div class="thread-top">
-                <strong>${esc(p.name)}</strong>
+                <strong style="display:flex;align-items:center;gap:5px">${esc(p.name)} ${isVerifiedEntity(p) ? blueTickHtml(14) : ''}</strong>
                 ${timeStr ? `<span class="thread-time">${esc(timeStr)}</span>` : ''}
               </div>
               <span class="thread-preview">${esc(snippet)}</span>
@@ -3233,7 +3245,7 @@
           ${avatarHtml(p.name, p.color, 44, resolveAvatar(p.id, p.avatar), resolveAvatarRatio(p.id, p.avatarRatio))}
           <div class="thread-meta">
             <div class="thread-top">
-              <strong style="${unread ? 'color:var(--teal)' : ''}">${esc(p.name)}${muted ? ' <span title="Muted" style="font-size:11px;opacity:.7">🔕</span>' : ''}</strong>
+              <strong style="display:flex;align-items:center;gap:5px;${unread ? 'color:var(--teal)' : ''}">${esc(p.name)} ${isVerifiedEntity(p) ? blueTickHtml(14) : ''}${muted ? ' <span title="Muted" style="font-size:11px;opacity:.7">🔕</span>' : ''}</strong>
               <div style="display:flex;align-items:center;gap:6px">
                 ${unread ? '<span class="dm-unread-dot" title="Unread"></span>' : ''}
                 ${timeStr ? `<span class="thread-time">${esc(timeStr)}</span>` : ''}
@@ -3495,7 +3507,7 @@
           <div style="display:flex;align-items:center;gap:16px;margin-bottom:18px;flex-wrap:wrap">
             ${avatarHtml(u.name, currentColor, 72, u.avatar, u.avatarRatio)}
             <div style="min-width:0;flex:1">
-              <h3 style="margin:0">${esc(u.name)}</h3>
+              <h3 style="margin:0;display:flex;align-items:center;gap:6px;flex-wrap:wrap">${esc(u.name)} ${isVerifiedEntity(u) ? blueTickHtml(16) : ''}</h3>
               <div style="color:var(--muted);font-size:13px;word-break:break-word">${esc(u.handle)}</div>
               <div class="profile-stats">
                 <span><b>${myPosts.length}</b> Posts</span>
@@ -4157,7 +4169,7 @@
                   <button type="button" class="user-result-card" data-view-user="${esc(person.id)}" style="width:100%;text-align:left">
                     ${avatarHtml(person.name, person.color, 38, resolveAvatar(person.id, person.avatar), resolveAvatarRatio(person.id, person.avatarRatio))}
                     <div style="flex:1;min-width:0">
-                      <strong style="display:flex;align-items:center;gap:6px;font-size:13.5px">${esc(person.name)} ${person.verified ? '<span style="color:var(--teal);font-size:12px">✔</span>' : ''} ${person.isPrivate ? '<span class="privacy-pill">🔒</span>' : ''}</strong>
+                      <strong style="display:flex;align-items:center;gap:6px;font-size:13.5px">${esc(person.name)} ${isVerifiedEntity(person) ? blueTickHtml(14) : ''} ${person.isPrivate ? '<span class="privacy-pill">🔒</span>' : ''}</strong>
                       <span style="display:block;font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(person.handle)}</span>
                     </div>
                     <span class="small-link">View</span>
@@ -4530,7 +4542,7 @@
       mini.innerHTML = `
         ${avatarHtml(state.user.name, state.user.color, 40, state.user.avatar, state.user.avatarRatio)}
         <div class="grow">
-          <strong>${esc(state.user.name)}</strong>
+          <strong style="display:flex;align-items:center;gap:5px">${esc(state.user.name)} ${isVerifiedEntity(state.user) ? blueTickHtml(14) : ''}</strong>
           <span>${esc(state.user.handle)}</span>
         </div>
       `;

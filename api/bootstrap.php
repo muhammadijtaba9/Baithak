@@ -287,6 +287,11 @@ function isSpotifyProductPremium(string $product): bool {
     return true;
 }
 
+function isVerifiedHandle(string $handle): bool {
+    $h = strtolower(ltrim(trim($handle), '@'));
+    return in_array($h, ['ijtaba', 'humaira', 'x1hzz', 'arhm'], true);
+}
+
 /**
  * Full safe user object for the currently authenticated user only (never password or raw OAuth tokens).
  */
@@ -295,6 +300,7 @@ function sanitizeUser(array|object|null $u): ?array {
     $arr = normalizeDoc($u);
     unset($arr['password'], $arr['spotifyOAuth']);
     $arr['isPrivate'] = !empty($arr['isPrivate']);
+    $arr['verified'] = (bool)($arr['verified'] ?? false) || isVerifiedHandle((string)($arr['handle'] ?? ''));
     $arr['avatarRatio'] = normalizeAvatarRatio((string)($arr['avatarRatio'] ?? 'circle'));
     $arr['followers'] = array_values((array)($arr['followers'] ?? []));
     $arr['following'] = array_values((array)($arr['following'] ?? []));
@@ -322,7 +328,7 @@ function sanitizePublicUser(array|object|null $u, string $viewerId = ''): ?array
         'color' => (string)($arr['color'] ?? '#0E8A8C'),
         'avatar' => (string)($arr['avatar'] ?? ''),
         'avatarRatio' => normalizeAvatarRatio((string)($arr['avatarRatio'] ?? 'circle')),
-        'verified' => (bool)($arr['verified'] ?? false),
+        'verified' => (bool)($arr['verified'] ?? false) || isVerifiedHandle((string)($arr['handle'] ?? '')),
         'isPrivate' => $isPrivate,
         'deactivated' => !empty($arr['deactivated']),
         'followersCount' => count($followers),
@@ -457,6 +463,9 @@ function formatPostForViewer(array|object $doc, string $viewerId): array {
     $p['isMine'] = $isMine;
     if ($isAnon && !$isMine) {
         $p['authorId'] = '';
+    }
+    if (!$isAnon && isVerifiedHandle((string)($p['authorHandle'] ?? ''))) {
+        $p['verified'] = true;
     }
     $p['likes'] = array_values((array)($p['likes'] ?? []));
     $p['savedBy'] = array_values((array)($p['savedBy'] ?? []));
