@@ -1021,6 +1021,7 @@
 
   async function playTrack(track, opts = {}) {
     if (!track) return;
+    const routeAtStart = state.route;
     if (spotifyPlayer && typeof spotifyPlayer.activateElement === 'function') {
       try { spotifyPlayer.activateElement(); } catch (_) {}
     }
@@ -1060,6 +1061,10 @@
       renderGlobalPlayer(true);
 
       const sdkOk = await playViaSpotifySdk('spotify:track:' + trackId, seekSec * 1000, shouldPlay);
+      if (isRoom ? state.route !== 'rooms' : (routeAtStart === 'home' && state.route !== 'home')) {
+        stopGlobalPlayer();
+        return;
+      }
       if (sdkOk) {
         applyAudioMuteState();
         return;
@@ -1096,6 +1101,10 @@
     }
 
     const media = await resolveTrackMedia(target);
+    if (isRoom ? state.route !== 'rooms' : (routeAtStart === 'home' && state.route !== 'home')) {
+      stopGlobalPlayer();
+      return;
+    }
     if (media.previewUrl) target.previewUrl = media.previewUrl;
     if (media.youtubeId && !target.youtubeId) target.youtubeId = media.youtubeId;
     if (media.youtubeCandidates && media.youtubeCandidates.length && (!target.youtubeCandidates || !target.youtubeCandidates.length)) {
@@ -1464,7 +1473,7 @@
       postMusicObserver.disconnect();
       postMusicObserver = null;
     }
-    if (state.loggedOut || state.nowPlayingRoomTitle || state.modal !== null) return;
+    if (state.route !== 'home' || state.loggedOut || state.nowPlayingRoomTitle || state.modal !== null) return;
     const cards = document.querySelectorAll('.post-card[data-has-track="1"]');
     if (!cards.length || typeof IntersectionObserver === 'undefined') return;
 
@@ -1475,7 +1484,7 @@
 
     const visibilityMap = new Map();
     postMusicObserver = new IntersectionObserver((entries) => {
-      if (state.nowPlayingRoomTitle || state.modal !== null || state.loggedOut) return;
+      if (state.route !== 'home' || state.nowPlayingRoomTitle || state.modal !== null || state.loggedOut) return;
       entries.forEach(entry => {
         const pid = entry.target.getAttribute('data-post-id');
         if (pid) visibilityMap.set(pid, entry.isIntersecting ? entry.intersectionRatio : 0);
@@ -1501,6 +1510,21 @@
     }, { threshold: [0, 0.55, 0.85] });
 
     cards.forEach(c => postMusicObserver.observe(c));
+  }
+
+  function stopAudioOnRouteChange(prevRoute, nextRoute) {
+    if (!prevRoute || prevRoute === nextRoute) return;
+    if (prevRoute === 'rooms' && nextRoute !== 'rooms') {
+      // Stop local room playback when user moves out of Baithak Rooms without leaving
+      if (state.nowPlaying && state.nowPlayingRoomTitle) {
+        stopGlobalPlayer();
+      }
+    } else if (nextRoute !== 'home') {
+      // Stop feed/post playback immediately when moving to DM or any other feature
+      if (state.nowPlaying && !state.nowPlayingRoomTitle) {
+        stopGlobalPlayer();
+      }
+    }
   }
 
   function stopGlobalPlayer() {
@@ -4464,7 +4488,11 @@
     else if (state.route === 'notifications') mainView = renderNotifications();
     else if (state.route === 'profile') mainView = renderProfile();
 
-    const routeChanged = state.route !== lastRenderedRoute;
+    const prevRoute = lastRenderedRoute;
+    const routeChanged = state.route !== prevRoute;
+    if (routeChanged) {
+      stopAudioOnRouteChange(prevRoute, state.route);
+    }
 
     if (needsShellRebuild) {
       shellBuilt = true;
